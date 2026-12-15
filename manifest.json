@@ -1,0 +1,43 @@
+{
+  "manifest_version": 3,
+  "name": "MaskPaste — AI & Web 粘贴敏感信息自动脱敏",
+  "short_name": "MaskPaste",
+  "version": "1.0.0",
+  "description": "粘贴代码、日志或配置到 ChatGPT/Claude/GitHub 时，本地实时检测 API Key、密码与隐私信息，支持一键脱敏替换与无损还原。零联网，100% 本地运行。",
+  "permissions": [
+    "storage",
+    "activeTab",
+    "clipboardRead",
+    "clipboardWrite"
+  ],
+  "background": {
+    "service_worker": "src/background/service-worker.js"
+  },
+  "action": {
+    "default_title": "MaskPaste — 粘贴脱敏守卫",
+    "default_popup": "src/popup/popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": [
+        "src/core/redactor.js",
+        "src/content/content.js"
+      ],
+      "run_at": "document_start",
+      "all_frames": true
+    }
+  ]
+}

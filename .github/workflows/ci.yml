@@ -1,0 +1,37 @@
+name: CI & Package Extension
+
+on:
+  push:
+    branches: [main, master]
+    tags: ['v*']
+  pull_request:
+    branches: [main, master]
+
+jobs:
+  verify-and-pack:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Run Core Unit Tests
+        run: node tests/test_redactor.js
+
+      - name: Validate Manifest V3 & Package Extension Zip
+        run: python scripts/package_release.py
+
+      - name: Upload Packaged Extension Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mask-paste-extension
+          path: dist/*.zip

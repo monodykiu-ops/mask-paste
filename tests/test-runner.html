@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>MaskPaste Unit Test Runner</title>
+</head>
+<body>
+  <pre id="out">Running tests...</pre>
+  <script src="../src/core/redactor.js"></script>
+  <script src="test_redactor.js"></script>
+  <script>
+    (async function () {
+      const res = window.MaskPasteTestResults;
+      const lines = res.results.map(function (r) {
+        return (r.ok ? 'PASS: ' : 'FAIL: ') + r.name + (r.error ? ' (' + r.error + ')' : '');
+      });
+
+      let syntaxFailures = 0;
+      const filesToCompile = [
+        '../src/core/redactor.js',
+        '../src/background/service-worker.js',
+        '../src/content/content.js',
+        '../src/popup/popup.js'
+      ];
+
+      if (location.protocol.startsWith('http')) {
+        for (const relPath of filesToCompile) {
+          try {
+            const resp = await fetch(relPath);
+            if (!resp.ok) throw new Error('HTTP ' + resp.status);
+            const code = await resp.text();
+            // Compile in V8 without executing to verify 100% syntax validity
+            new Function(code);
+            lines.push('PASS: V8 syntax compile ' + relPath);
+          } catch (err) {
+            syntaxFailures++;
+            lines.push('FAIL: V8 syntax compile ' + relPath + ' (' + err.message + ')');
+          }
+        }
+      }
+
+      const total = res.total + (location.protocol.startsWith('http') ? filesToCompile.length : 0);
+      const passed = res.passed + (location.protocol.startsWith('http') ? filesToCompile.length - syntaxFailures : 0);
+      const failed = res.failed + syntaxFailures;
+
+      lines.push('\nSummary: ' + passed + '/' + total + ' passed.');
+      document.getElementById('out').textContent = lines.join('\n');
+      document.title = failed === 0 ? 'TESTS_PASSED' : 'TESTS_FAILED';
+    })();
+  </script>
+</body>
+</html>

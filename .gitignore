@@ -1,0 +1,16 @@
+# Packaged artifacts
+dist/
+*.crx
+*.pem
+
+# OS & Editor files
+.DS_Store
+Thumbs.db
+Desktop.ini
+.vscode/
+.idea/
+
+# Optional runtime caches
+node_modules/
+__pycache__/
+*.pyc

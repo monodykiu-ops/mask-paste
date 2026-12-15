@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MaskPaste</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <div class="app">
+    <header class="header">
+      <div class="brand">
+        <div class="logo-box">🛡️</div>
+        <div>
+          <h1 class="brand-title">MaskPaste</h1>
+          <p class="brand-sub">100% 本地粘贴脱敏守卫</p>
+        </div>
+      </div>
+      <label class="switch" title="启用/暂停全局粘贴检测">
+        <input type="checkbox" id="toggle-enabled" checked />
+        <span class="slider"></span>
+      </label>
+    </header>
+
+    <div class="vault-bar" id="vault-bar">
+      <div class="vault-info">
+        <span class="vault-dot" id="vault-dot"></span>
+        <span id="vault-summary">内存保险箱：0 个占位符</span>
+      </div>
+      <button class="btn-restore-clip" id="btn-restore-clipboard" title="读取当前剪贴板并还原所有 {{...}} 占位符">
+        一键还原剪贴板
+      </button>
+    </div>
+
+    <div class="toast" id="status-toast" hidden></div>
+
+    <nav class="tabs">
+      <button class="tab active" data-tab="guard">守卫设置</button>
+      <button class="tab" data-tab="workbench">保险箱 &amp; 工作台</button>
+      <button class="tab" data-tab="custom">自定义 &amp; 白名单</button>
+    </nav>
+
+    <!-- Tab 1: Guard Settings -->
+    <section class="panel active" id="panel-guard">
+      <div class="domain-card" id="domain-card">
+        <div class="domain-meta">
+          <span class="domain-label">当前站点</span>
+          <strong class="domain-name" id="current-domain">检测中…</strong>
+        </div>
+        <button class="btn-outline" id="btn-toggle-domain">加载中</button>
+      </div>
+
+      <div class="section-title">检测规则分类</div>
+      <div class="rule-list" id="category-list"></div>
+
+      <div class="section-title">复制辅助</div>
+      <label class="rule-row">
+        <div class="rule-text">
+          <div class="rule-name">Ctrl+C 自动还原占位符</div>
+          <div class="rule-desc">网页内选中包含 {{TOKEN}} 的内容并按 Ctrl+C 时自动替换回真实值</div>
+        </div>
+        <input type="checkbox" class="accent-check" id="toggle-auto-restore" />
+      </label>
+
+      <div class="stats-bar" id="stats-bar">
+        <span>累计拦截 <strong id="stat-pastes">0</strong> 次</span>
+        <span>·</span>
+        <span>脱敏 <strong id="stat-masked">0</strong> 项</span>
+        <span>·</span>
+        <span>还原 <strong id="stat-restored">0</strong> 项</span>
+      </div>
+    </section>
+
+    <!-- Tab 2: Vault & Quick Workbench -->
+    <section class="panel" id="panel-workbench">
+      <div class="section-title">快捷脱敏 / 还原工作台</div>
+      <textarea
+        id="workbench-input"
+        class="wb-textarea"
+        rows="5"
+        placeholder="在此粘贴任意配置、日志或 AI 回复的代码块，点击下方按钮立即脱敏或还原…"
+      ></textarea>
+      <div class="wb-actions">
+        <button class="btn-primary" id="btn-wb-mask">立即脱敏</button>
+        <button class="btn-secondary" id="btn-wb-restore">还原占位符</button>
+        <button class="btn-ghost" id="btn-wb-copy">复制结果</button>
+      </div>
+
+      <div class="section-header-row">
+        <span class="section-title">本次会话内存映射（关闭浏览器即销毁）</span>
+        <button class="link-danger" id="btn-clear-vault">清空</button>
+      </div>
+      <div class="vault-list" id="vault-list"></div>
+    </section>
+
+    <!-- Tab 3: Custom Regex & Domain Whitelist -->
+    <section class="panel" id="panel-custom">
+      <div class="section-title">新增自定义正则规则</div>
+      <form id="custom-rule-form" class="custom-form">
+        <div class="form-row">
+          <input type="text" id="cr-name" placeholder="名称（如：内部工号）" required />
+          <input type="text" id="cr-prefix" placeholder="前缀（如：EMP_ID）" required />
+        </div>
+        <div class="form-row">
+          <input type="text" id="cr-pattern" placeholder="正则表达式（如：EMP-\d{6}）" required />
+          <button type="submit" class="btn-primary">添加</button>
+        </div>
+      </form>
+      <div class="custom-list" id="custom-rules-list"></div>
+
+      <div class="section-title" style="margin-top: 12px;">信任站点白名单（不触发拦截）</div>
+      <div class="whitelist-box" id="whitelist-list"></div>
+    </section>
+  </div>
+
+  <script src="../core/redactor.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>

@@ -1,0 +1,26 @@
+{
+  "name": "mask-paste",
+  "version": "1.0.0",
+  "description": "Local-first reversible secret & PII paste guard browser extension for AI chats and web apps (Manifest V3, zero dependencies).",
+  "private": false,
+  "license": "MIT",
+  "main": "src/core/redactor.js",
+  "scripts": {
+    "test": "node tests/test_redactor.js",
+    "icons": "python scripts/generate_icons.py",
+    "pack": "python scripts/package_release.py"
+  },
+  "keywords": [
+    "browser-extension",
+    "chrome-extension",
+    "manifest-v3",
+    "privacy",
+    "security",
+    "secret-detection",
+    "dlp",
+    "chatgpt",
+    "claude",
+    "ai-privacy",
+    "redaction"
+  ]
+}

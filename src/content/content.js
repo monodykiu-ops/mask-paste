@@ -1,0 +1,869 @@
+/**
+ * MaskPaste Content Script
+ * Intercepts paste events on editable fields when sensitive tokens are detected,
+ * renders an isolated closed Shadow-DOM confirmation card, and supports copy restoration.
+ */
+(function () {
+  'use strict';
+
+  const Core = globalThis.MaskPasteCore;
+  if (!Core) return;
+
+  const NON_TEXT_INPUT_TYPES = new Set([
+    'button',
+    'checkbox',
+    'color',
+    'date',
+    'datetime-local',
+    'file',
+    'hidden',
+    'image',
+    'month',
+    'radio',
+    'range',
+    'reset',
+    'submit',
+    'time',
+    'week'
+  ]);
+
+  const bypassedEvents = new WeakSet();
+
+  let cachedSettings = {
+    enabled: true,
+    autoRestoreOnCopy: false,
+    categories: Object.assign({}, Core.DEFAULT_CATEGORIES),
+    whitelistedDomains: [],
+    customRules: []
+  };
+
+  let cachedVault = Core.createVault();
+  let activeHost = null;
+  let activeKeyHandler = null;
+  let toastHost = null;
+  let toastTimer = null;
+
+  function sendBgMessage(payload) {
+    return new Promise(function (resolve) {
+      try {
+        if (!chrome || !chrome.runtime || !chrome.runtime.id) {
+          resolve(null);
+          return;
+        }
+        chrome.runtime.sendMessage(payload, function (resp) {
+          if (chrome.runtime.lastError) {
+            resolve(null);
+            return;
+          }
+          resolve(resp || null);
+        });
+      } catch (_err) {
+        resolve(null);
+      }
+    });
+  }
+
+  async function syncState() {
+    const resp = await sendBgMessage({ type: 'GET_STATE' });
+    if (resp && resp.ok) {
+      if (resp.settings) cachedSettings = resp.settings;
+      if (resp.vault) cachedVault = Core.createVault(resp.vault);
+    }
+  }
+
+  // Initial sync & reactive updates
+  syncState();
+
+  try {
+    if (chrome && chrome.storage && chrome.storage.onChanged) {
+      chrome.storage.onChanged.addListener(function (changes, area) {
+        if (area === 'local' && changes.settings && changes.settings.newValue) {
+          cachedSettings = Object.assign({}, cachedSettings, changes.settings.newValue);
+        }
+      });
+    }
+  } catch (_err) {
+    // Ignore if extension context invalidated
+  }
+
+  function isDomainWhitelisted(hostname) {
+    if (!hostname) return false;
+    const host = hostname.toLowerCase();
+    const list = cachedSettings.whitelistedDomains || [];
+    for (let i = 0; i < list.length; i++) {
+      const item = String(list[i] || '').toLowerCase();
+      if (!item) continue;
+      if (host === item || host.endsWith('.' + item)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function resolveEditableTarget(event) {
+    const path = event.composedPath ? event.composedPath() : [];
+    const candidates = [];
+    if (path.length > 0) candidates.push(path[0]);
+    if (event.target) candidates.push(event.target);
+    if (document.activeElement) candidates.push(document.activeElement);
+
+    for (let i = 0; i < candidates.length; i++) {
+      let el = candidates[i];
+      while (el && el.nodeType === 1) {
+        const tag = (el.tagName || '').toLowerCase();
+        if (tag === 'textarea' && !el.readOnly && !el.disabled) {
+          return el;
+        }
+        if (tag === 'input' && !el.readOnly && !el.disabled) {
+          const type = (el.type || 'text').toLowerCase();
+          if (!NON_TEXT_INPUT_TYPES.has(type)) {
+            return el;
+          }
+        }
+        if (el.isContentEditable) {
+          return el;
+        }
+        el = el.parentElement;
+      }
+    }
+    return null;
+  }
+
+  function captureInsertionState(el) {
+    const tag = (el.tagName || '').toLowerCase();
+    if (tag === 'textarea' || tag === 'input') {
+      let start = null;
+      let end = null;
+      try {
+        start = typeof el.selectionStart === 'number' ? el.selectionStart : el.value.length;
+        end = typeof el.selectionEnd === 'number' ? el.selectionEnd : el.value.length;
+      } catch (_err) {
+        start = (el.value || '').length;
+        end = start;
+      }
+      return { kind: 'input', el: el, start: start, end: end };
+    }
+
+    let savedRange = null;
+    const sel = window.getSelection ? window.getSelection() : null;
+    if (sel && sel.rangeCount > 0) {
+      try {
+        savedRange = sel.getRangeAt(0).cloneRange();
+      } catch (_err) {
+        savedRange = null;
+      }
+    }
+    return { kind: 'contenteditable', el: el, range: savedRange };
+  }
+
+  function insertTextIntoTarget(targetState, text) {
+    if (!targetState || !targetState.el) return;
+    const el = targetState.el;
+
+    if (targetState.kind === 'input') {
+      el.focus();
+      try {
+        if (typeof targetState.start === 'number' && el.setSelectionRange) {
+          el.setSelectionRange(targetState.start, targetState.end);
+        }
+      } catch (_err) {
+        // Ignore selection errors on email/number inputs
+      }
+
+      const beforeVal = el.value;
+      let inserted = false;
+      try {
+        inserted = document.execCommand('insertText', false, text);
+      } catch (_err) {
+        inserted = false;
+      }
+
+      if (!inserted || el.value === beforeVal) {
+        const start = typeof targetState.start === 'number' ? targetState.start : beforeVal.length;
+        const end = typeof targetState.end === 'number' ? targetState.end : beforeVal.length;
+        const nextVal = beforeVal.slice(0, start) + text + beforeVal.slice(end);
+
+        const proto =
+          el.tagName.toLowerCase() === 'textarea'
+            ? window.HTMLTextAreaElement.prototype
+            : window.HTMLInputElement.prototype;
+        const nativeSetter = Object.getOwnPropertyDescriptor(proto, 'value');
+        if (nativeSetter && nativeSetter.set) {
+          nativeSetter.set.call(el, nextVal);
+        } else {
+          el.value = nextVal;
+        }
+
+        const caret = start + text.length;
+        try {
+          if (el.setSelectionRange) el.setSelectionRange(caret, caret);
+        } catch (_err) {
+          // Ignore
+        }
+
+        el.dispatchEvent(
+          new InputEvent('input', {
+            bubbles: true,
+            inputType: 'insertFromPaste',
+            data: text
+          })
+        );
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+      return;
+    }
+
+    // ContentEditable (ChatGPT/Claude ProseMirror, Lexical, Slate, Notion, GitHub, etc.)
+    el.focus();
+    const sel = window.getSelection ? window.getSelection() : null;
+    if (sel && targetState.range) {
+      try {
+        sel.removeAllRanges();
+        sel.addRange(targetState.range);
+      } catch (_err) {
+        // Ignore if DOM mutated
+      }
+    }
+
+    // First give rich framework editors (ProseMirror / Lexical / Monaco) a synthetic paste event
+    let handledByEditor = false;
+    try {
+      const dt = new DataTransfer();
+      dt.setData('text/plain', text);
+      const syntheticPaste = new ClipboardEvent('paste', {
+        bubbles: true,
+        cancelable: true,
+        clipboardData: dt
+      });
+      bypassedEvents.add(syntheticPaste);
+      const notCancelled = el.dispatchEvent(syntheticPaste);
+      if (!notCancelled || syntheticPaste.defaultPrevented) {
+        handledByEditor = true;
+      }
+    } catch (_err) {
+      handledByEditor = false;
+    }
+
+    if (handledByEditor) return;
+
+    // Fallback for plain contenteditable elements without a custom JS paste handler
+    let execOk = false;
+    try {
+      execOk = document.execCommand('insertText', false, text);
+    } catch (_err) {
+      execOk = false;
+    }
+
+    if (!execOk && sel && sel.rangeCount > 0) {
+      const range = sel.getRangeAt(0);
+      range.deleteContents();
+      const textNode = document.createTextNode(text);
+      range.insertNode(textNode);
+      range.setStartAfter(textNode);
+      range.collapse(true);
+      sel.removeAllRanges();
+      sel.addRange(range);
+      el.dispatchEvent(
+        new InputEvent('input', {
+          bubbles: true,
+          inputType: 'insertFromPaste',
+          data: text
+        })
+      );
+    }
+  }
+
+  function closeModal() {
+    if (activeKeyHandler) {
+      window.removeEventListener('keydown', activeKeyHandler, true);
+      activeKeyHandler = null;
+    }
+    if (activeHost && activeHost.parentNode) {
+      activeHost.parentNode.removeChild(activeHost);
+    }
+    activeHost = null;
+  }
+
+  function escapeHtml(str) {
+    return String(str || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function formatHighlightedPreview(maskedText) {
+    const truncated =
+      maskedText.length > 1200 ? maskedText.slice(0, 1200) + '\n… (预览已截断)' : maskedText;
+    const escaped = escapeHtml(truncated);
+    return escaped.replace(
+      /\{\{[A-Z0-9_]+_\d+\}\}/g,
+      '<span class="mp-token-pill">$&</span>'
+    );
+  }
+
+  async function openGuardModal(rawText, initialMatches, targetState) {
+    closeModal();
+
+    // Refresh vault right before rendering so cross-tab placeholders stay in sync
+    const bgVaultResp = await sendBgMessage({ type: 'GET_VAULT' });
+    if (bgVaultResp && bgVaultResp.ok && bgVaultResp.vault) {
+      cachedVault = Core.createVault(bgVaultResp.vault);
+    }
+
+    sendBgMessage({ type: 'RECORD_STATS', interceptedPastes: 1 });
+
+    const selectedIndices = new Set(
+      initialMatches.map(function (_m, idx) {
+        return idx;
+      })
+    );
+
+    const host = document.createElement('div');
+    host.setAttribute('data-maskpaste-guard', 'true');
+    host.style.cssText = 'all: initial; position: fixed; z-index: 2147483647; inset: 0;';
+    const shadow = host.attachShadow({ mode: 'closed' });
+
+    const style = document.createElement('style');
+    style.textContent = `
+      :host { all: initial; }
+      * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif; }
+      .mp-backdrop {
+        position: fixed;
+        inset: 0;
+        background: rgba(15, 23, 42, 0.55);
+        backdrop-filter: blur(4px);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 16px;
+        animation: mpFadeIn 0.14s ease-out;
+      }
+      @keyframes mpFadeIn {
+        from { opacity: 0; transform: scale(0.98); }
+        to { opacity: 1; transform: scale(1); }
+      }
+      .mp-card {
+        width: 100%;
+        max-width: 560px;
+        background: #0f172a;
+        color: #f8fafc;
+        border: 1px solid rgba(148, 163, 184, 0.24);
+        border-radius: 14px;
+        box-shadow: 0 24px 48px -12px rgba(0, 0, 0, 0.65);
+        overflow: hidden;
+        display: flex;
+        flex-direction: column;
+        max-height: 86vh;
+      }
+      .mp-header {
+        padding: 16px 18px 12px;
+        border-bottom: 1px solid rgba(148, 163, 184, 0.14);
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+      }
+      .mp-title-wrap {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+      .mp-shield {
+        width: 32px;
+        height: 32px;
+        border-radius: 8px;
+        background: linear-gradient(135deg, #10b981, #059669);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 17px;
+        flex-shrink: 0;
+      }
+      .mp-title {
+        font-size: 15px;
+        font-weight: 600;
+        color: #f8fafc;
+        margin: 0;
+      }
+      .mp-subtitle {
+        font-size: 12px;
+        color: #94a3b8;
+        margin: 2px 0 0;
+      }
+      .mp-close {
+        background: transparent;
+        border: none;
+        color: #94a3b8;
+        cursor: pointer;
+        font-size: 18px;
+        padding: 4px 8px;
+        border-radius: 6px;
+      }
+      .mp-close:hover { background: rgba(148, 163, 184, 0.15); color: #f8fafc; }
+      .mp-body {
+        padding: 14px 18px;
+        overflow-y: auto;
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+      }
+      .mp-section-label {
+        font-size: 11px;
+        font-weight: 600;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+        color: #94a3b8;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+      }
+      .mp-items {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        max-height: 165px;
+        overflow-y: auto;
+        padding-right: 2px;
+      }
+      .mp-item {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        padding: 7px 10px;
+        border-radius: 8px;
+        background: rgba(30, 41, 59, 0.8);
+        border: 1px solid rgba(148, 163, 184, 0.14);
+        cursor: pointer;
+        font-size: 12.5px;
+        transition: border-color 0.12s;
+      }
+      .mp-item:hover { border-color: rgba(16, 185, 129, 0.45); }
+      .mp-item-left {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        min-width: 0;
+      }
+      .mp-item input[type="checkbox"] {
+        accent-color: #10b981;
+        width: 15px;
+        height: 15px;
+        cursor: pointer;
+        margin: 0;
+      }
+      .mp-badge {
+        font-size: 11px;
+        font-weight: 600;
+        padding: 2px 6px;
+        border-radius: 4px;
+        background: rgba(16, 185, 129, 0.16);
+        color: #34d399;
+        white-space: nowrap;
+      }
+      .mp-raw-snippet {
+        color: #cbd5e1;
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        font-size: 12px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .mp-arrow-token {
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        font-size: 11.5px;
+        color: #fbbf24;
+        white-space: nowrap;
+        flex-shrink: 0;
+      }
+      .mp-preview {
+        background: #020617;
+        border: 1px solid rgba(148, 163, 184, 0.18);
+        border-radius: 8px;
+        padding: 10px 12px;
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        font-size: 12px;
+        line-height: 1.55;
+        color: #e2e8f0;
+        white-space: pre-wrap;
+        word-break: break-all;
+        max-height: 160px;
+        overflow-y: auto;
+      }
+      .mp-token-pill {
+        background: rgba(16, 185, 129, 0.2);
+        color: #34d399;
+        border: 1px solid rgba(16, 185, 129, 0.4);
+        border-radius: 4px;
+        padding: 0 4px;
+        font-weight: 600;
+      }
+      .mp-footer {
+        padding: 12px 18px;
+        background: rgba(15, 23, 42, 0.95);
+        border-top: 1px solid rgba(148, 163, 184, 0.14);
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        flex-wrap: wrap;
+      }
+      .mp-whitelist-btn {
+        background: transparent;
+        border: none;
+        color: #94a3b8;
+        font-size: 12px;
+        cursor: pointer;
+        padding: 6px 4px;
+        text-decoration: underline;
+        text-underline-offset: 3px;
+      }
+      .mp-whitelist-btn:hover { color: #e2e8f0; }
+      .mp-actions {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin-left: auto;
+      }
+      .mp-btn {
+        border-radius: 8px;
+        padding: 8px 13px;
+        font-size: 12.5px;
+        font-weight: 600;
+        cursor: pointer;
+        border: 1px solid transparent;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        transition: all 0.12s;
+      }
+      .mp-btn-raw {
+        background: rgba(51, 65, 85, 0.7);
+        color: #cbd5e1;
+        border-color: rgba(148, 163, 184, 0.22);
+      }
+      .mp-btn-raw:hover { background: rgba(71, 85, 105, 0.9); color: #fff; }
+      .mp-btn-mask {
+        background: linear-gradient(135deg, #10b981, #059669);
+        color: #022c22;
+      }
+      .mp-btn-mask:hover { filter: brightness(1.08); }
+      .mp-kbd {
+        font-size: 10.5px;
+        padding: 1px 5px;
+        border-radius: 4px;
+        background: rgba(0, 0, 0, 0.22);
+        font-weight: 500;
+      }
+    `;
+
+    const wrapper = document.createElement('div');
+    wrapper.className = 'mp-backdrop';
+
+    const currentDomain = location.hostname || '当前页面';
+
+    wrapper.innerHTML = `
+      <div class="mp-card" role="dialog" aria-modal="true">
+        <div class="mp-header">
+          <div class="mp-title-wrap">
+            <div class="mp-shield">🛡️</div>
+            <div>
+              <h3 class="mp-title">检测到 ${initialMatches.length} 处敏感内容</h3>
+              <p class="mp-subtitle">已暂停直接粘贴至 <strong>${escapeHtml(currentDomain)}</strong>，脱敏映射仅保存在本次会话内存中</p>
+            </div>
+          </div>
+          <button class="mp-close" data-action="cancel" title="取消 (Esc)">✕</button>
+        </div>
+        <div class="mp-body">
+          <div class="mp-section-label">
+            <span>检测项（可勾选/取消单项）</span>
+            <span id="mp-selected-count"></span>
+          </div>
+          <div class="mp-items" id="mp-items-list"></div>
+          <div class="mp-section-label">
+            <span>脱敏后预览</span>
+            <span>AI 回复后支持一键无损还原</span>
+          </div>
+          <div class="mp-preview" id="mp-preview-box"></div>
+        </div>
+        <div class="mp-footer">
+          <button class="mp-whitelist-btn" data-action="whitelist" title="将 ${escapeHtml(currentDomain)} 加入信任列表">
+            信任 ${escapeHtml(currentDomain)} 并原样粘贴
+          </button>
+          <div class="mp-actions">
+            <button class="mp-btn mp-btn-raw" data-action="raw">
+              原样粘贴 <span class="mp-kbd">Shift+Enter</span>
+            </button>
+            <button class="mp-btn mp-btn-mask" data-action="mask" id="mp-primary-btn">
+              脱敏并粘贴 <span class="mp-kbd">Enter</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    `;
+
+    shadow.appendChild(style);
+    shadow.appendChild(wrapper);
+
+    const itemsListEl = shadow.getElementById('mp-items-list');
+    const previewBoxEl = shadow.getElementById('mp-preview-box');
+    const selectedCountEl = shadow.getElementById('mp-selected-count');
+    const primaryBtn = shadow.getElementById('mp-primary-btn');
+
+    let latestRedaction = null;
+
+    function refreshView() {
+      latestRedaction = Core.redact(rawText, {
+        matches: initialMatches,
+        selectedIndices: selectedIndices,
+        vault: cachedVault
+      });
+
+      selectedCountEl.textContent =
+        '已选 ' + latestRedaction.appliedCount + ' / ' + initialMatches.length + ' 项';
+
+      previewBoxEl.innerHTML = formatHighlightedPreview(latestRedaction.maskedText);
+
+      itemsListEl.innerHTML = '';
+      latestRedaction.matches.forEach(function (m, idx) {
+        const label = document.createElement('label');
+        label.className = 'mp-item';
+        label.innerHTML = `
+          <span class="mp-item-left">
+            <input type="checkbox" data-idx="${idx}" ${m.selected ? 'checked' : ''} />
+            <span class="mp-badge">${escapeHtml(m.label)}</span>
+            <span class="mp-raw-snippet">${escapeHtml(m.previewValue)}</span>
+          </span>
+          <span class="mp-arrow-token">→ ${escapeHtml(m.token)}</span>
+        `;
+        const checkbox = label.querySelector('input');
+        checkbox.addEventListener('change', function () {
+          if (checkbox.checked) {
+            selectedIndices.add(idx);
+          } else {
+            selectedIndices.delete(idx);
+          }
+          refreshView();
+        });
+        itemsListEl.appendChild(label);
+      });
+    }
+
+    async function applyMaskAndPaste() {
+      if (!latestRedaction) refreshView();
+      cachedVault = latestRedaction.vault;
+      await sendBgMessage({ type: 'SAVE_VAULT', vault: cachedVault });
+      if (latestRedaction.appliedCount > 0) {
+        sendBgMessage({ type: 'RECORD_STATS', maskedSecrets: latestRedaction.appliedCount });
+      }
+      const outText = latestRedaction.maskedText;
+      closeModal();
+      insertTextIntoTarget(targetState, outText);
+    }
+
+    function applyRawPaste() {
+      closeModal();
+      insertTextIntoTarget(targetState, rawText);
+    }
+
+    async function applyWhitelistAndPaste() {
+      if (location.hostname) {
+        const resp = await sendBgMessage({
+          type: 'WHITELIST_DOMAIN',
+          domain: location.hostname
+        });
+        if (resp && resp.ok && resp.settings) {
+          cachedSettings = resp.settings;
+        }
+      }
+      applyRawPaste();
+    }
+
+    wrapper.addEventListener('click', function (ev) {
+      if (ev.target === wrapper) {
+        closeModal();
+        return;
+      }
+      const btn = ev.target.closest ? ev.target.closest('[data-action]') : null;
+      if (!btn) return;
+      const action = btn.getAttribute('data-action');
+      if (action === 'mask') applyMaskAndPaste();
+      else if (action === 'raw') applyRawPaste();
+      else if (action === 'whitelist') applyWhitelistAndPaste();
+      else if (action === 'cancel') closeModal();
+    });
+
+    activeKeyHandler = function (ev) {
+      if (!activeHost) return;
+      if (ev.key === 'Escape') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        closeModal();
+      } else if (ev.key === 'Enter' && ev.shiftKey) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        applyRawPaste();
+      } else if (ev.key === 'Enter' && !ev.shiftKey) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        applyMaskAndPaste();
+      }
+    };
+
+    window.addEventListener('keydown', activeKeyHandler, true);
+    refreshView();
+
+    (document.documentElement || document.body).appendChild(host);
+    activeHost = host;
+    setTimeout(function () {
+      try {
+        primaryBtn.focus();
+      } catch (_err) {
+        // Ignore focus restriction
+      }
+    }, 10);
+  }
+
+  function showRestoreToast(message, actionLabel, onAction) {
+    if (toastTimer) {
+      clearTimeout(toastTimer);
+      toastTimer = null;
+    }
+    if (toastHost && toastHost.parentNode) {
+      toastHost.parentNode.removeChild(toastHost);
+    }
+
+    const host = document.createElement('div');
+    host.style.cssText = 'all: initial; position: fixed; right: 18px; bottom: 18px; z-index: 2147483646;';
+    const shadow = host.attachShadow({ mode: 'closed' });
+
+    const style = document.createElement('style');
+    style.textContent = `
+      .mp-toast {
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+        background: #0f172a;
+        color: #f8fafc;
+        border: 1px solid rgba(16, 185, 129, 0.45);
+        border-radius: 10px;
+        padding: 10px 14px;
+        box-shadow: 0 12px 28px rgba(0, 0, 0, 0.45);
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        font-size: 12.5px;
+      }
+      .mp-toast-btn {
+        background: #10b981;
+        color: #022c22;
+        border: none;
+        border-radius: 6px;
+        padding: 5px 10px;
+        font-size: 12px;
+        font-weight: 600;
+        cursor: pointer;
+      }
+      .mp-toast-btn:hover { filter: brightness(1.08); }
+    `;
+
+    const box = document.createElement('div');
+    box.className = 'mp-toast';
+    const span = document.createElement('span');
+    span.textContent = message;
+    box.appendChild(span);
+
+    if (actionLabel && typeof onAction === 'function') {
+      const btn = document.createElement('button');
+      btn.className = 'mp-toast-btn';
+      btn.textContent = actionLabel;
+      btn.addEventListener('click', function () {
+        onAction(btn, span);
+      });
+      box.appendChild(btn);
+    }
+
+    shadow.appendChild(style);
+    shadow.appendChild(box);
+    (document.documentElement || document.body).appendChild(host);
+    toastHost = host;
+
+    toastTimer = setTimeout(function () {
+      if (toastHost && toastHost.parentNode) {
+        toastHost.parentNode.removeChild(toastHost);
+      }
+      toastHost = null;
+    }, 6500);
+  }
+
+  // Capture-phase paste listener
+  window.addEventListener(
+    'paste',
+    function (event) {
+      if (bypassedEvents.has(event)) return;
+      if (activeHost && event.target === activeHost) return;
+      if (!cachedSettings.enabled) return;
+      if (isDomainWhitelisted(location.hostname)) return;
+
+      const editableEl = resolveEditableTarget(event);
+      if (!editableEl) return;
+
+      const rawText =
+        event.clipboardData && typeof event.clipboardData.getData === 'function'
+          ? event.clipboardData.getData('text/plain')
+          : '';
+      if (!rawText || rawText.length < 6) return;
+
+      const matches = Core.scan(rawText, cachedSettings);
+      if (!matches || matches.length === 0) return;
+
+      // Sensitive items found -> intercept synchronously!
+      event.preventDefault();
+      event.stopImmediatePropagation();
+
+      const targetState = captureInsertionState(editableEl);
+      openGuardModal(rawText, matches, targetState);
+    },
+    true
+  );
+
+  // Copy listener for seamless placeholder restoration
+  window.addEventListener(
+    'copy',
+    function (event) {
+      if (!cachedSettings.enabled) return;
+      const sel = window.getSelection ? window.getSelection() : null;
+      const selectedText = sel ? sel.toString() : '';
+      if (!selectedText || selectedText.indexOf('{{') === -1) return;
+
+      const foundTokens = Core.findRestorableTokens(selectedText, cachedVault);
+      if (foundTokens.length === 0) return;
+
+      const result = Core.restore(selectedText, cachedVault);
+      if (result.restoredCount === 0) return;
+
+      if (cachedSettings.autoRestoreOnCopy && event.clipboardData) {
+        event.clipboardData.setData('text/plain', result.restoredText);
+        event.preventDefault();
+        sendBgMessage({ type: 'RECORD_STATS', restoredSecrets: result.restoredCount });
+        showRestoreToast('✨ MaskPaste 已自动还原 ' + result.restoredCount + ' 处脱敏占位符');
+      } else {
+        showRestoreToast(
+          '🔑 复制内容含 ' + foundTokens.length + ' 个脱敏占位符',
+          '一键还原到剪贴板',
+          async function (btn, span) {
+            try {
+              await navigator.clipboard.writeText(result.restoredText);
+              sendBgMessage({ type: 'RECORD_STATS', restoredSecrets: result.restoredCount });
+              span.textContent = '✅ 已还原 ' + result.restoredCount + ' 处真实值到剪贴板！';
+              btn.remove();
+            } catch (_err) {
+              span.textContent = '⚠️ 请点击右上角 MaskPaste 图标一键还原';
+              btn.remove();
+            }
+          }
+        );
+      }
+    },
+    true
+  );
+})();

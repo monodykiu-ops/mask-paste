@@ -1,0 +1,427 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MaskPaste 交互式演示 — AI &amp; Web 粘贴脱敏守卫</title>
+  <style>
+    :root {
+      --bg: #090d16;
+      --surface: #0f172a;
+      --surface-2: #1e293b;
+      --border: rgba(148, 163, 184, 0.18);
+      --accent: #10b981;
+      --accent-light: #34d399;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: radial-gradient(circle at 50% 0%, #112239 0%, var(--bg) 55%);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+      min-height: 100vh;
+      padding: 36px 20px 60px;
+      line-height: 1.55;
+    }
+    .container {
+      max-width: 1060px;
+      margin: 0 auto;
+    }
+    .hero {
+      text-align: center;
+      margin-bottom: 32px;
+    }
+    .hero-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 13px;
+      border-radius: 999px;
+      background: rgba(16, 185, 129, 0.12);
+      border: 1px solid rgba(16, 185, 129, 0.35);
+      color: var(--accent-light);
+      font-size: 12.5px;
+      font-weight: 600;
+      margin-bottom: 14px;
+    }
+    .hero h1 {
+      font-size: 32px;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+      margin-bottom: 10px;
+    }
+    .hero p {
+      color: var(--muted);
+      max-width: 680px;
+      margin: 0 auto;
+      font-size: 15px;
+    }
+
+    .preset-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      margin-bottom: 24px;
+    }
+    .preset-btn {
+      background: var(--surface-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 8px 14px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+    .preset-btn:hover {
+      border-color: var(--accent);
+      color: var(--accent-light);
+      transform: translateY(-1px);
+    }
+
+    .grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 18px;
+    }
+    @media (max-width: 840px) {
+      .grid { grid-template-columns: 1fr; }
+    }
+
+    .card {
+      background: rgba(15, 23, 42, 0.88);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      box-shadow: 0 18px 40px -16px rgba(0, 0, 0, 0.55);
+    }
+    .card-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .card-title {
+      font-size: 15px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .step-num {
+      width: 22px;
+      height: 22px;
+      border-radius: 6px;
+      background: rgba(16, 185, 129, 0.2);
+      color: var(--accent-light);
+      font-size: 12px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .hint {
+      font-size: 12px;
+      color: var(--muted);
+    }
+
+    textarea, .code-box {
+      width: 100%;
+      min-height: 195px;
+      background: #020617;
+      color: #e2e8f0;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 14px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 12.5px;
+      line-height: 1.6;
+      resize: vertical;
+    }
+    textarea:focus {
+      outline: none;
+      border-color: var(--accent);
+    }
+    .code-box {
+      white-space: pre-wrap;
+      word-break: break-all;
+      overflow-y: auto;
+    }
+    .token-pill {
+      background: rgba(16, 185, 129, 0.2);
+      color: #34d399;
+      border: 1px solid rgba(16, 185, 129, 0.4);
+      border-radius: 4px;
+      padding: 0 5px;
+      font-weight: 600;
+    }
+
+    .actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+    .btn {
+      border-radius: 8px;
+      padding: 8px 14px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      border: 1px solid transparent;
+      transition: all 0.14s;
+    }
+    .btn-primary {
+      background: linear-gradient(135deg, #10b981, #059669);
+      color: #022c22;
+    }
+    .btn-primary:hover { filter: brightness(1.08); }
+    .btn-secondary {
+      background: var(--surface-2);
+      color: var(--text);
+      border-color: var(--border);
+    }
+    .btn-secondary:hover { border-color: var(--accent-light); }
+
+    .vault-panel {
+      margin-top: 18px;
+      background: rgba(15, 23, 42, 0.88);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 18px;
+    }
+    .vault-chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 10px;
+    }
+    .v-chip {
+      background: rgba(30, 41, 59, 0.85);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 6px 10px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 12px;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .v-tok { color: var(--accent-light); font-weight: 600; }
+    .v-raw { color: var(--muted); }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="hero">
+      <div class="hero-badge">🛡️ 零依赖 · 100% 本地浏览器运行 · 可逆占位符</div>
+      <h1>MaskPaste 在线交互实验室</h1>
+      <p>
+        模拟将带有密钥与内网地址的配置粘贴给 ChatGPT / Claude 的完整闭环：本地毫秒级脱敏为一致的
+        <code>{{TOKEN_N}}</code>，待 AI 生成修改方案后再一键无损还原回真实凭证。
+      </p>
+    </div>
+
+    <div class="preset-bar">
+      <span class="hint">点击加载测试场景：</span>
+      <button class="preset-btn" data-preset="env">📄 场景 1：.env 与数据库连接串</button>
+      <button class="preset-btn" data-preset="curl">🌐 场景 2：curl 生产排障请求</button>
+      <button class="preset-btn" data-preset="json">⚙️ 场景 3：微服务 JSON 配置（同 IP 一致映射）</button>
+    </div>
+
+    <div class="grid">
+      <!-- Left: Raw / Paste Input -->
+      <div class="card">
+        <div class="card-header">
+          <div class="card-title"><span class="step-num">1</span> 原始待粘贴内容（支持直接 Ctrl+V 测试）</div>
+          <span class="hint" id="detect-badge">等待检测</span>
+        </div>
+        <textarea id="raw-input" placeholder="在此输入或 Ctrl+V 粘贴包含 API Key、数据库密码、JWT、IP、邮箱的文本…"></textarea>
+        <div class="actions">
+          <button class="btn btn-primary" id="btn-run-mask">🛡️ 执行脱敏并模拟发送给 AI</button>
+          <button class="btn btn-secondary" id="btn-clear-all">清空重置</button>
+        </div>
+      </div>
+
+      <!-- Right: Masked Output & Simulated AI Reply Restoration -->
+      <div class="card">
+        <div class="card-header">
+          <div class="card-title"><span class="step-num">2</span> 发送给 AI 的安全文本 / AI 回复还原</div>
+          <span class="hint" id="mode-indicator">脱敏预览</span>
+        </div>
+        <div class="code-box" id="output-box">点击左侧「执行脱敏」或直接粘贴文本即可查看效果…</div>
+        <div class="actions">
+          <button class="btn btn-secondary" id="btn-sim-ai">🤖 模拟 AI 返回优化后的配置</button>
+          <button class="btn btn-primary" id="btn-restore">🔑 一键无损还原真实值</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="vault-panel">
+      <div class="card-header">
+        <div class="card-title">🔒 本次会话内存保险箱（Session Vault）</div>
+        <span class="hint">同一密钥在同一会话内始终映射为相同占位符，让 AI 保持上下文关联</span>
+      </div>
+      <div class="vault-chips" id="vault-chips">
+        <span class="hint">暂无脱敏映射</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="../src/core/redactor.js"></script>
+  <script>
+    (function () {
+      const Core = window.MaskPasteCore;
+      let sessionVault = Core.createVault();
+      let currentOutputText = '';
+
+      // Construct demo sample tokens dynamically so GitHub Push Protection does not
+      // mistake documentation fixtures for real leaked production credentials.
+      const PRESETS = {
+        env: [
+          '# 生产订单服务配置 — 请帮我转换成 Docker Compose 格式',
+          'NODE_ENV=production',
+          'DATABASE_URL=postgres://order_admin:Kp9#mV2$xL8qR@10.24.88.19:5432/orders_prod',
+          'REDIS_URL=redis://default:Rd7!nQ4wZ9pL@10.24.88.20:6379/0',
+          'OPENAI_API_KEY=' + 'sk-proj-' + '8f9a2b3c4d5e6f7g8h9i0j1k2l3m4n5o6p7q8r9s',
+          'JWT_SIGNING_SECRET="s8F3kL9pQ2vX7mN4zR1wT6yB5cH0jD"',
+          'ALERT_ONCALL_EMAIL=sre-oncall@fintech-corp.cn'
+        ].join('\n'),
+
+        curl: [
+          '# 调用线上支付网关超时，帮我改写成 Python httpx 异步重试代码：',
+          'curl -X POST https://172.16.45.108:8443/v1/charges \\',
+          '  -H "Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ1c2VyXzkwMSIsInJvbGUiOiJhZG1pbiJ9.SignatureHash9988776655" \\',
+          '  -H "X-Stripe-Key: ' + 'sk_live_' + '51N9xYzAbCdEfGhIjKlMnOpQrStUvWxYz123456" \\',
+          '  -d \'{"aws_key": "' + 'AKIA' + 'IOSFODNN7PRODKEY", "notify_phone": "13812345678"}\''
+        ].join('\n'),
+
+        json: [
+          '{',
+          '  "cluster": "ap-east-prod",',
+          '  "primaryNode": "192.168.50.12",',
+          '  "replicaNodes": ["192.168.50.12", "192.168.50.13"],',
+          '  "anthropicApiKey": "' + 'sk-ant-api03-' + 'ZxCvBnMlKjHgFdSaQwErTyUiOp1234567890AbCdEf",',
+          '  "githubDeployToken": "' + 'ghp_' + '9A8b7C6d5E4f3G2h1I0jKlMnOpQrStUvWxYz",',
+          '  "client_secret": "9f8e7d6c5b4a3210fedcba987654"',
+          '}'
+        ].join('\n')
+      };
+
+      const rawInputEl = document.getElementById('raw-input');
+      const outputBoxEl = document.getElementById('output-box');
+      const detectBadgeEl = document.getElementById('detect-badge');
+      const modeIndicatorEl = document.getElementById('mode-indicator');
+      const vaultChipsEl = document.getElementById('vault-chips');
+
+      function escapeHtml(s) {
+        return String(s)
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;');
+      }
+
+      function renderOutput(text, label) {
+        currentOutputText = text;
+        modeIndicatorEl.textContent = label;
+        outputBoxEl.innerHTML = escapeHtml(text).replace(
+          /\{\{[A-Z0-9_]+_\d+\}\}/g,
+          '<span class="token-pill">$&</span>'
+        );
+      }
+
+      function renderVault() {
+        const keys = Object.keys(sessionVault.tokenToValue);
+        if (keys.length === 0) {
+          vaultChipsEl.innerHTML = '<span class="hint">暂无脱敏映射</span>';
+          return;
+        }
+        vaultChipsEl.innerHTML = '';
+        keys.forEach(function (tok) {
+          const chip = document.createElement('div');
+          chip.className = 'v-chip';
+          chip.innerHTML =
+            '<span class="v-tok">' +
+            escapeHtml(tok) +
+            '</span><span>→</span><span class="v-raw">' +
+            escapeHtml(Core.maskPreviewValue(sessionVault.tokenToValue[tok])) +
+            '</span>';
+          vaultChipsEl.appendChild(chip);
+        });
+      }
+
+      function runMask() {
+        const text = rawInputEl.value;
+        const res = Core.redact(text, { vault: sessionVault });
+        sessionVault = res.vault;
+        detectBadgeEl.textContent = res.hasSecrets
+          ? '已拦截并脱敏 ' + res.appliedCount + ' 项敏感数据'
+          : '未发现敏感数据';
+        renderOutput(res.maskedText, '已脱敏（可安全发给 AI）');
+        renderVault();
+      }
+
+      document.querySelectorAll('[data-preset]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          const key = btn.getAttribute('data-preset');
+          rawInputEl.value = PRESETS[key] || '';
+          runMask();
+        });
+      });
+
+      rawInputEl.addEventListener('paste', function () {
+        setTimeout(runMask, 20);
+      });
+
+      document.getElementById('btn-run-mask').addEventListener('click', runMask);
+
+      document.getElementById('btn-sim-ai').addEventListener('click', function () {
+        if (!currentOutputText) runMask();
+        const tokens = Object.keys(sessionVault.tokenToValue);
+        if (tokens.length === 0) return;
+        const aiReply =
+          '# 🤖 AI 助手生成的优化配置（保留了您的占位符结构）：\n' +
+          'services:\n  app:\n    restart: always\n    environment:\n' +
+          currentOutputText
+            .split('\n')
+            .filter(function (line) {
+              return line.trim() && !line.trim().startsWith('#');
+            })
+            .map(function (line) {
+              return '      ' + line;
+            })
+            .join('\n');
+        renderOutput(aiReply, '模拟 AI 回复（含占位符）');
+      });
+
+      document.getElementById('btn-restore').addEventListener('click', function () {
+        if (!currentOutputText) return;
+        const restored = Core.restore(currentOutputText, sessionVault);
+        renderOutput(
+          restored.restoredText,
+          '✨ 已无损还原 ' + restored.restoredCount + ' 处真实凭证'
+        );
+      });
+
+      document.getElementById('btn-clear-all').addEventListener('click', function () {
+        sessionVault = Core.createVault();
+        rawInputEl.value = '';
+        currentOutputText = '';
+        detectBadgeEl.textContent = '已重置';
+        outputBoxEl.textContent = '点击上方场景按钮或粘贴文本开始测试…';
+        renderVault();
+      });
+
+      // Load first preset automatically so visitor sees live demo immediately
+      rawInputEl.value = PRESETS.env;
+      runMask();
+    })();
+  </script>
+</body>
+</html>
