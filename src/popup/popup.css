@@ -5,8 +5,8 @@
 }
 
 body {
-  width: 380px;
-  min-height: 470px;
+  width: 390px;
+  min-height: 500px;
   background: #0f172a;
   color: #f1f5f9;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
@@ -23,7 +23,7 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 14px 16px 12px;
+  padding: 13px 16px 11px;
   background: linear-gradient(180deg, #1e293b 0%, #0f172a 100%);
   border-bottom: 1px solid rgba(148, 163, 184, 0.14);
 }
@@ -49,7 +49,18 @@ body {
 .brand-title {
   font-size: 15px;
   font-weight: 700;
-  letter-spacing: 0.01em;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ver-tag {
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(16, 185, 129, 0.18);
+  color: #34d399;
+  font-weight: 600;
 }
 
 .brand-sub {
@@ -57,7 +68,6 @@ body {
   color: #94a3b8;
 }
 
-/* Toggle switch */
 .switch {
   position: relative;
   display: inline-block;
@@ -132,7 +142,6 @@ body {
   font-size: 11.5px;
   font-weight: 600;
   cursor: pointer;
-  transition: filter 0.12s;
 }
 .btn-restore-clip:hover {
   filter: brightness(1.08);
@@ -165,12 +174,11 @@ body {
   background: transparent;
   border: none;
   color: #94a3b8;
-  padding: 10px 6px;
+  padding: 9px 6px;
   font-size: 12.5px;
   font-weight: 600;
   cursor: pointer;
   border-bottom: 2px solid transparent;
-  transition: color 0.12s, border-color 0.12s;
 }
 .tab:hover {
   color: #e2e8f0;
@@ -182,9 +190,9 @@ body {
 
 .panel {
   display: none;
-  padding: 12px 16px 14px;
+  padding: 11px 16px 13px;
   flex-direction: column;
-  gap: 10px;
+  gap: 9px;
 }
 .panel.active {
   display: flex;
@@ -194,7 +202,7 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 9px 12px;
+  padding: 8px 11px;
   border-radius: 9px;
   background: #1e293b;
   border: 1px solid rgba(148, 163, 184, 0.16);
@@ -209,12 +217,40 @@ body {
   color: #94a3b8;
 }
 .domain-name {
-  font-size: 13px;
+  font-size: 12.5px;
   color: #f8fafc;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  max-width: 210px;
+  max-width: 220px;
+}
+
+.mode-group {
+  display: flex;
+  gap: 5px;
+  background: #020617;
+  padding: 3px;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.16);
+}
+.mode-pill {
+  flex: 1;
+  background: transparent;
+  border: 1px solid transparent;
+  color: #94a3b8;
+  border-radius: 6px;
+  padding: 5px 4px;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.mode-pill:hover {
+  color: #e2e8f0;
+}
+.mode-pill.active {
+  background: rgba(16, 185, 129, 0.18);
+  border-color: rgba(16, 185, 129, 0.35);
+  color: #34d399;
 }
 
 .btn-outline {
@@ -222,7 +258,7 @@ body {
   border: 1px solid rgba(148, 163, 184, 0.35);
   color: #e2e8f0;
   border-radius: 6px;
-  padding: 5px 10px;
+  padding: 4px 9px;
   font-size: 11.5px;
   cursor: pointer;
 }
@@ -243,13 +279,33 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-top: 4px;
+}
+
+.mini-actions {
+  display: flex;
+  gap: 5px;
+}
+
+.btn-mini-file {
+  background: #1e293b;
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  color: #cbd5e1;
+  border-radius: 5px;
+  padding: 2px 7px;
+  font-size: 11px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+}
+.btn-mini-file:hover {
+  border-color: #10b981;
+  color: #34d399;
 }
 
 .rule-list {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 5px;
 }
 
 .rule-row {
@@ -257,7 +313,7 @@ body {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 8px 10px;
+  padding: 7px 10px;
   border-radius: 8px;
   background: rgba(30, 41, 59, 0.72);
   border: 1px solid rgba(148, 163, 184, 0.12);
@@ -273,7 +329,7 @@ body {
   color: #f1f5f9;
 }
 .rule-desc {
-  font-size: 11px;
+  font-size: 10.5px;
   color: #94a3b8;
   margin-top: 1px;
 }
@@ -287,8 +343,7 @@ body {
 }
 
 .stats-bar {
-  margin-top: 2px;
-  padding-top: 8px;
+  padding-top: 7px;
   border-top: 1px solid rgba(148, 163, 184, 0.12);
   display: flex;
   justify-content: center;
@@ -300,7 +355,6 @@ body {
   color: #34d399;
 }
 
-/* Workbench */
 .wb-textarea {
   width: 100%;
   background: #020617;
@@ -319,7 +373,7 @@ body {
 
 .wb-actions {
   display: flex;
-  gap: 8px;
+  gap: 7px;
 }
 
 .btn-primary,
@@ -361,7 +415,7 @@ body {
   background: transparent;
   border: none;
   color: #f87171;
-  font-size: 11.5px;
+  font-size: 11px;
   cursor: pointer;
 }
 .link-danger:hover {
@@ -374,14 +428,14 @@ body {
   display: flex;
   flex-direction: column;
   gap: 5px;
-  max-height: 145px;
+  max-height: 135px;
   overflow-y: auto;
 }
 
 .empty-hint {
   font-size: 11.5px;
   color: #64748b;
-  padding: 10px;
+  padding: 9px;
   text-align: center;
   background: rgba(30, 41, 59, 0.4);
   border-radius: 7px;

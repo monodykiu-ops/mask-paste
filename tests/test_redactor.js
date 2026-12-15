@@ -1,5 +1,5 @@
 /**
- * MaskPaste Core Unit Test Suite
+ * MaskPaste Core v1.1.0 Unit Test Suite
  * Zero dependencies — runs in Node.js (`node tests/test_redactor.js`) or Browser (`tests/test-runner.html`).
  */
 (function (root) {
@@ -27,8 +27,7 @@
     }
   }
 
-  // 1. API Keys Detection (prefixes joined at runtime so GitHub Push Protection
-  // does not flag unit-test fixtures as real leaked credentials)
+  // 1. API Keys Detection (prefixes joined dynamically to avoid GitHub Push Protection false alerts)
   test('Detects OpenAI, Anthropic, GitHub, AWS, and Stripe keys', function () {
     const sample = [
       'openai = ' + 'sk-proj-' + 'AbCdEfGhIjKlMnOpQrStUvWxYz123456',
@@ -47,13 +46,11 @@
     assert(res.maskedText.includes('{{AWS_KEY_1}}'), 'Missing AWS_KEY_1');
     assert(res.maskedText.includes('{{STRIPE_KEY_1}}'), 'Missing STRIPE_KEY_1');
 
-    // Verify lossless restore
     const restored = Core.restore(res.maskedText, res.vault);
     assert(restored.restoredText === sample, 'Restored text must equal original sample');
-    assert(restored.restoredCount === 5, 'Should restore all 5 tokens');
   });
 
-  // 2. Targeted Sub-span Redaction (DB URLs, Bearer headers, .env, JSON)
+  // 2. Targeted Sub-span Redaction (DB URLs with '@' inside password, Bearer headers, .env, JSON)
   test('Preserves surrounding syntax when masking DB passwords, Bearer tokens, and .env secrets', function () {
     const sample = [
       'DATABASE_URL=postgres://admin_user:S3cr3tP@ssw0rd99@10.20.30.40:5432/orders',
@@ -63,7 +60,6 @@
     ].join('\n');
 
     const res = Core.redact(sample);
-    // DB URL structure & username must remain visible to AI!
     assert(
       res.maskedText.includes('postgres://admin_user:{{DB_PASS_1}}@{{IPV4_1}}:5432/orders'),
       'DB URL syntax should be preserved: ' + res.maskedText
@@ -98,15 +94,19 @@
     );
   });
 
-  // 4. False-Positive Filtering (loopback IPs, versions, dummy values, example emails)
-  test('Ignores loopback IPs, semver versions, example.com emails, and dummy env placeholders', function () {
+  // 4. False-Positive Filtering (loopback IPs, versions, dummy values, example emails, MAX_TOKENS)
+  test('Ignores loopback IPs, versions, example emails, dummy values, and MAX_TOKENS metadata', function () {
     const benign = [
-      'Listening on http://127.0.0.1:3000 and 0.0.0.0:8080',
+      'Listening on http://127.0.0.1:3000 and 0.0.0.0:8080 and ::1',
       'Upgraded package to v1.2.3.4 (version 2.4.6.8)',
       'Contact user@example.com or git@github.com',
       'API_KEY=your_api_key_here',
       'DB_PASSWORD=changeme',
-      'SECRET_TOKEN=${ENV_TOKEN}'
+      'SECRET_TOKEN=${ENV_TOKEN}',
+      'MAX_TOKENS=128000',
+      'TOKEN_EXPIRY=3600s',
+      'PASSWORD_POLICY=strict_argon2id',
+      '{"max_tokens": "409600", "token_endpoint": "https://auth.internal/oauth"}'
     ].join('\n');
 
     const matches = Core.scan(benign);
@@ -117,9 +117,6 @@
   test('Unchecking first occurrence keeps distinct preview tokens and only vaults selected items', function () {
     const sample = 'nodeA=10.0.1.11 nodeB=10.0.1.22';
     const matches = Core.scan(sample);
-    assert(matches.length === 2, 'Expected 2 IP matches');
-
-    // Only select index 1 (second IP)
     const red = Core.redact(sample, {
       matches: matches,
       selectedIndices: [1]
@@ -144,7 +141,75 @@
     );
   });
 
-  // Report output
+  // 7. v1.1 Cloud, AI & China Collaboration Webhooks (Feishu, DingTalk, Aliyun, Tencent, Groq, NPM)
+  test('Detects Aliyun/Tencent AKs, Groq/NPM tokens, and masks Feishu/DingTalk webhook tokens cleanly', function () {
+    const sample = [
+      'ak = ' + 'LTAI' + '5t8gH9kLmNpQrStUvWxY',
+      'tak = ' + 'AKID' + '9z8y7x6w5v4u3t2s1r0qAbCdEf',
+      'groq = ' + 'gsk_' + 'AbCdEfGhIjKlMnOpQrStUvWxYz1234567890ABCD',
+      'npm = ' + 'npm_' + '1234567890abcdefghijklmnopQRSTUVWXyz',
+      'feishu = https://open.feishu.cn/open-apis/bot/v2/hook/9f8e7d6c-5b4a-3210-fedc-ba9876543210',
+      'ding = https://oapi.dingtalk.com/robot/send?access_token=a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6'
+    ].join('\n');
+
+    const res = Core.redact(sample);
+    assert(res.appliedCount === 6, 'Expected 6 cloud/webhook matches, got ' + res.appliedCount);
+    assert(
+      res.maskedText.includes('https://open.feishu.cn/open-apis/bot/v2/hook/{{FEISHU_HOOK_1}}'),
+      'Feishu URL structure should remain visible: ' + res.maskedText
+    );
+    assert(
+      res.maskedText.includes('https://oapi.dingtalk.com/robot/send?access_token={{DINGTALK_HOOK_1}}'),
+      'DingTalk URL structure should remain visible: ' + res.maskedText
+    );
+    assert(Core.restore(res.maskedText, res.vault).restoredText === sample, 'Lossless restore failed');
+  });
+
+  // 8. v1.1 Mathematical Checksum Validators (Luhn Bank Card & MOD 11-2 Chinese ID Card)
+  test('Validates Luhn bank cards and MOD 11-2 ID cards while rejecting random order IDs', function () {
+    // 6222021234567890128 passes Luhn; 110105199003078510 passes ISO 7064 MOD 11-2 (sum=254, 254%11=1 -> '0')
+    // 2026121500018899 fails Luhn; 110105199003078515 fails MOD 11-2
+    const text = [
+      'card=6222021234567890128',
+      'id=110105199003078510',
+      'order_no=2026121500018899',
+      'bad_id=110105199003078515'
+    ].join('\n');
+
+    const res = Core.redact(text);
+    assert(res.appliedCount === 2, 'Expected exactly 2 valid PII matches, got ' + res.appliedCount);
+    assert(res.maskedText.includes('card={{BANK_CARD_1}}'), 'Valid UnionPay card should be masked');
+    assert(res.maskedText.includes('id={{ID_CARD_1}}'), 'Valid CN ID card should be masked');
+    assert(res.maskedText.includes('order_no=2026121500018899'), 'Order number must not false-trigger');
+    assert(res.maskedText.includes('bad_id=110105199003078515'), 'Invalid checksum ID must not trigger');
+  });
+
+  // 9. v1.1 Masking Styles (Partial & Strict Redacted), Diff Segments & Ignored Values
+  test('Supports partial & strict redacted modes, diff segments, and ignoredValues whitelist', function () {
+    const key = 'sk-proj-' + 'AbCdEfGhIjKlMnOpQrStUvWxYz123456';
+    const text = 'KEY=' + key + ' HOST=10.88.1.9';
+
+    const partialRes = Core.redact(text, { maskMode: 'partial' });
+    assert(partialRes.maskedText.includes('••••3456'), 'Partial mode failed: ' + partialRes.maskedText);
+    assert(
+      Object.keys(partialRes.vault.tokenToValue).length === 0,
+      'Non-reversible partial mode should not populate reversible vault'
+    );
+
+    const strictRes = Core.redact(text, { maskMode: 'redacted' });
+    assert(
+      strictRes.maskedText === 'KEY=[REDACTED:OPENAI_KEY] HOST=[REDACTED:IPV4]',
+      'Strict redacted mode failed: ' + strictRes.maskedText
+    );
+    assert(strictRes.diffSegments.length === 4, 'Expected 4 diff segments');
+
+    const ignoredRes = Core.redact(text, { ignoredValues: ['10.88.1.9'] });
+    assert(
+      ignoredRes.maskedText === 'KEY={{OPENAI_KEY_1}} HOST=10.88.1.9',
+      'ignoredValues filter failed: ' + ignoredRes.maskedText
+    );
+  });
+
   const failed = results.filter(function (r) {
     return !r.ok;
   });

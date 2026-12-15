@@ -2,8 +2,8 @@
   "manifest_version": 3,
   "name": "MaskPaste — AI & Web 粘贴敏感信息自动脱敏",
   "short_name": "MaskPaste",
-  "version": "1.0.0",
-  "description": "粘贴代码、日志或配置到 ChatGPT/Claude/GitHub 时，本地实时检测 API Key、密码与隐私信息，支持一键脱敏替换与无损还原。零联网，100% 本地运行。",
+  "version": "1.1.0",
+  "description": "粘贴代码、日志或配置到 ChatGPT/Claude/GitHub 时，本地实时检测 35+ 类 API Key、密码与隐私信息，支持三种脱敏模式、前后对比与一键无损还原。",
   "permissions": [
     "storage",
     "activeTab",

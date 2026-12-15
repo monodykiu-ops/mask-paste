@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>MaskPaste</title>
+  <title>MaskPaste v1.1</title>
   <link rel="stylesheet" href="popup.css" />
 </head>
 <body>
@@ -12,8 +12,8 @@
       <div class="brand">
         <div class="logo-box">🛡️</div>
         <div>
-          <h1 class="brand-title">MaskPaste</h1>
-          <p class="brand-sub">100% 本地粘贴脱敏守卫</p>
+          <h1 class="brand-title">MaskPaste <span class="ver-tag">v1.1</span></h1>
+          <p class="brand-sub">100% 本地粘贴脱敏与无损还原守卫</p>
         </div>
       </div>
       <label class="switch" title="启用/暂停全局粘贴检测">
@@ -27,7 +27,7 @@
         <span class="vault-dot" id="vault-dot"></span>
         <span id="vault-summary">内存保险箱：0 个占位符</span>
       </div>
-      <button class="btn-restore-clip" id="btn-restore-clipboard" title="读取当前剪贴板并还原所有 {{...}} 占位符">
+      <button class="btn-restore-clip" id="btn-restore-clipboard" title="读取当前剪贴板并还原所有 {{...}} 占位符 (Alt+Shift+R)">
         一键还原剪贴板
       </button>
     </div>
@@ -36,8 +36,8 @@
 
     <nav class="tabs">
       <button class="tab active" data-tab="guard">守卫设置</button>
-      <button class="tab" data-tab="workbench">保险箱 &amp; 工作台</button>
-      <button class="tab" data-tab="custom">自定义 &amp; 白名单</button>
+      <button class="tab" data-tab="workbench">工作台 &amp; 文件</button>
+      <button class="tab" data-tab="custom">规则 &amp; 白名单</button>
     </nav>
 
     <!-- Tab 1: Guard Settings -->
@@ -50,14 +50,20 @@
         <button class="btn-outline" id="btn-toggle-domain">加载中</button>
       </div>
 
-      <div class="section-title">检测规则分类</div>
+      <div class="section-title">默认脱敏风格</div>
+      <div class="mode-group" id="default-mode-group">
+        <button class="mode-pill active" data-mode="placeholder">🔄 可逆 {{KEY_1}}</button>
+        <button class="mode-pill" data-mode="partial">👁️ 首尾保留</button>
+        <button class="mode-pill" data-mode="redacted">🔒 [REDACTED]</button>
+      </div>
+
+      <div class="section-title">检测规则分类（35+ 内置高精度规则）</div>
       <div class="rule-list" id="category-list"></div>
 
-      <div class="section-title">复制辅助</div>
       <label class="rule-row">
         <div class="rule-text">
           <div class="rule-name">Ctrl+C 自动还原占位符</div>
-          <div class="rule-desc">网页内选中包含 {{TOKEN}} 的内容并按 Ctrl+C 时自动替换回真实值</div>
+          <div class="rule-desc">网页选中含 {{TOKEN}} 文本按 Ctrl+C 时自动替换回原值</div>
         </div>
         <input type="checkbox" class="accent-check" id="toggle-auto-restore" />
       </label>
@@ -71,14 +77,24 @@
       </div>
     </section>
 
-    <!-- Tab 2: Vault & Quick Workbench -->
+    <!-- Tab 2: Vault, Text & Local File Scrubbing Workbench -->
     <section class="panel" id="panel-workbench">
-      <div class="section-title">快捷脱敏 / 还原工作台</div>
+      <div class="section-header-row">
+        <span class="section-title">文本 / 配置文件快捷脱敏台</span>
+        <div class="mini-actions">
+          <label class="btn-mini-file" title="选择本地 .env / .log / .json / .yaml 文件一键脱敏">
+            📂 导入文件
+            <input type="file" id="file-scrub-input" accept=".env,.log,.txt,.json,.yaml,.yml,.toml,.ini,.conf,.md,.sh,.py,.js,.ts" hidden />
+          </label>
+          <button class="btn-mini-file" id="btn-wb-download" title="下载处理后的脱敏文本">💾 下载</button>
+        </div>
+      </div>
+
       <textarea
         id="workbench-input"
         class="wb-textarea"
         rows="5"
-        placeholder="在此粘贴任意配置、日志或 AI 回复的代码块，点击下方按钮立即脱敏或还原…"
+        placeholder="在此粘贴配置/日志，或点击右上角「📂 导入文件」对整个 .env / .log 文件本地脱敏…"
       ></textarea>
       <div class="wb-actions">
         <button class="btn-primary" id="btn-wb-mask">立即脱敏</button>
@@ -93,9 +109,19 @@
       <div class="vault-list" id="vault-list"></div>
     </section>
 
-    <!-- Tab 3: Custom Regex & Domain Whitelist -->
+    <!-- Tab 3: Custom Regex, Import/Export & Domain Whitelist -->
     <section class="panel" id="panel-custom">
-      <div class="section-title">新增自定义正则规则</div>
+      <div class="section-header-row">
+        <span class="section-title">自定义正则规则</span>
+        <div class="mini-actions">
+          <button class="btn-mini-file" id="btn-export-config" title="导出规则与白名单 JSON">导出配置</button>
+          <label class="btn-mini-file" title="导入团队共享规则 JSON">
+            导入配置
+            <input type="file" id="import-config-input" accept=".json" hidden />
+          </label>
+        </div>
+      </div>
+
       <form id="custom-rule-form" class="custom-form">
         <div class="form-row">
           <input type="text" id="cr-name" placeholder="名称（如：内部工号）" required />
@@ -108,7 +134,10 @@
       </form>
       <div class="custom-list" id="custom-rules-list"></div>
 
-      <div class="section-title" style="margin-top: 12px;">信任站点白名单（不触发拦截）</div>
+      <div class="section-header-row" style="margin-top: 8px;">
+        <span class="section-title">信任站点白名单 &amp; 已忽略文本</span>
+        <button class="link-danger" id="btn-clear-ignored" title="清空已忽略的单条文本记录">重置忽略项</button>
+      </div>
       <div class="whitelist-box" id="whitelist-list"></div>
     </section>
   </div>

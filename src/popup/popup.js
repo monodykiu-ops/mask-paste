@@ -1,5 +1,5 @@
 /**
- * MaskPaste Extension Popup Controller
+ * MaskPaste Extension Popup Controller v1.1.0
  */
 (function () {
   'use strict';
@@ -8,15 +8,18 @@
 
   let settings = {
     enabled: true,
+    maskMode: 'placeholder',
     autoRestoreOnCopy: false,
     categories: Object.assign({}, Core.DEFAULT_CATEGORIES),
     whitelistedDomains: [],
+    ignoredValues: [],
     customRules: [],
     stats: { interceptedPastes: 0, maskedSecrets: 0, restoredSecrets: 0 }
   };
 
   let vault = Core.createVault();
   let activeHostname = '';
+  let lastImportedFilename = 'sanitized.txt';
   let toastTimeout = null;
 
   const toggleEnabledEl = document.getElementById('toggle-enabled');
@@ -35,6 +38,8 @@
   const statRestoredEl = document.getElementById('stat-restored');
 
   const wbInputEl = document.getElementById('workbench-input');
+  const fileScrubInputEl = document.getElementById('file-scrub-input');
+  const btnWbDownloadEl = document.getElementById('btn-wb-download');
   const btnWbMaskEl = document.getElementById('btn-wb-mask');
   const btnWbRestoreEl = document.getElementById('btn-wb-restore');
   const btnWbCopyEl = document.getElementById('btn-wb-copy');
@@ -47,6 +52,9 @@
   const crPatternEl = document.getElementById('cr-pattern');
   const customRulesListEl = document.getElementById('custom-rules-list');
   const whitelistListEl = document.getElementById('whitelist-list');
+  const btnExportConfigEl = document.getElementById('btn-export-config');
+  const importConfigInputEl = document.getElementById('import-config-input');
+  const btnClearIgnoredEl = document.getElementById('btn-clear-ignored');
 
   function showToast(msg, isWarn) {
     if (toastTimeout) clearTimeout(toastTimeout);
@@ -74,6 +82,20 @@
     await chrome.storage.local.set({ settings: settings });
   }
 
+  function downloadFile(filename, text, mime) {
+    const blob = new Blob([text], { type: mime || 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(function () {
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    }, 150);
+  }
+
   function isWhitelisted(host) {
     if (!host) return false;
     const h = host.toLowerCase();
@@ -86,11 +108,7 @@
   function renderVaultStatus() {
     const tokens = Object.keys(vault.tokenToValue || {});
     vaultSummaryEl.textContent = '内存保险箱：' + tokens.length + ' 个占位符';
-    if (tokens.length > 0) {
-      vaultDotEl.classList.add('active');
-    } else {
-      vaultDotEl.classList.remove('active');
-    }
+    vaultDotEl.classList.toggle('active', tokens.length > 0);
 
     vaultListEl.innerHTML = '';
     if (tokens.length === 0) {
@@ -102,8 +120,7 @@
       const rawVal = vault.tokenToValue[tok];
       const row = document.createElement('div');
       row.className = 'vault-item';
-      row.innerHTML =
-        '<span class="token-code"></span><span class="secret-mask"></span>';
+      row.innerHTML = '<span class="token-code"></span><span class="secret-mask"></span>';
       row.querySelector('.token-code').textContent = tok;
       row.querySelector('.secret-mask').textContent = Core.maskPreviewValue(rawVal);
       vaultListEl.appendChild(row);
@@ -113,6 +130,13 @@
   function renderGuardPanel() {
     toggleEnabledEl.checked = !!settings.enabled;
     toggleAutoRestoreEl.checked = !!settings.autoRestoreOnCopy;
+
+    document.querySelectorAll('#default-mode-group .mode-pill').forEach(function (pill) {
+      pill.classList.toggle(
+        'active',
+        pill.getAttribute('data-mode') === (settings.maskMode || 'placeholder')
+      );
+    });
 
     if (!activeHostname) {
       currentDomainEl.textContent = '系统页面 / 本地标签页';
@@ -197,6 +221,9 @@
       });
     }
 
+    const ignoredCount = (settings.ignoredValues && settings.ignoredValues.length) || 0;
+    btnClearIgnoredEl.textContent = '清空已忽略值 (' + ignoredCount + ')';
+
     whitelistListEl.innerHTML = '';
     if (!settings.whitelistedDomains || settings.whitelistedDomains.length === 0) {
       whitelistListEl.innerHTML = '<div class="empty-hint">暂无信任白名单站点</div>';
@@ -235,9 +262,17 @@
         p.classList.remove('active');
       });
       tabBtn.classList.add('active');
-      const targetId = 'panel-' + tabBtn.getAttribute('data-tab');
-      const panel = document.getElementById(targetId);
+      const panel = document.getElementById('panel-' + tabBtn.getAttribute('data-tab'));
       if (panel) panel.classList.add('active');
+    });
+  });
+
+  // Default Mask Mode switching
+  document.querySelectorAll('#default-mode-group .mode-pill').forEach(function (pill) {
+    pill.addEventListener('click', async function () {
+      settings.maskMode = pill.getAttribute('data-mode') || 'placeholder';
+      await saveSettings();
+      renderGuardPanel();
     });
   });
 
@@ -270,7 +305,6 @@
     renderCustomPanel();
   });
 
-  // One-click Clipboard Restore
   btnRestoreClipboardEl.addEventListener('click', async function () {
     try {
       const clipText = await navigator.clipboard.readText();
@@ -294,15 +328,39 @@
     }
   });
 
-  // Workbench actions
+  // File Import & Scrubbing
+  fileScrubInputEl.addEventListener('change', function () {
+    const file = fileScrubInputEl.files && fileScrubInputEl.files[0];
+    if (!file) return;
+    lastImportedFilename = 'masked-' + file.name;
+    const reader = new FileReader();
+    reader.onload = async function () {
+      wbInputEl.value = String(reader.result || '');
+      btnWbMaskEl.click();
+    };
+    reader.readAsText(file);
+    fileScrubInputEl.value = '';
+  });
+
+  btnWbDownloadEl.addEventListener('click', function () {
+    if (!wbInputEl.value.trim()) {
+      showToast('输入框内容为空，无法下载', true);
+      return;
+    }
+    downloadFile(lastImportedFilename, wbInputEl.value, 'text/plain;charset=utf-8');
+    showToast('💾 已下载脱敏文件：' + lastImportedFilename);
+  });
+
   btnWbMaskEl.addEventListener('click', async function () {
     const raw = wbInputEl.value;
     if (!raw.trim()) {
-      showToast('请先在输入框粘贴待脱敏文本', true);
+      showToast('请先粘贴文本或导入配置文件', true);
       return;
     }
     const red = Core.redact(raw, {
+      maskMode: settings.maskMode || 'placeholder',
       categories: settings.categories,
+      ignoredValues: settings.ignoredValues,
       customRules: settings.customRules,
       vault: vault
     });
@@ -310,9 +368,11 @@
       showToast('未检测到敏感信息，无需脱敏');
       return;
     }
-    vault = red.vault;
+    if ((settings.maskMode || 'placeholder') === 'placeholder') {
+      vault = red.vault;
+      await sendBg({ type: 'SAVE_VAULT', vault: vault });
+    }
     wbInputEl.value = red.maskedText;
-    await sendBg({ type: 'SAVE_VAULT', vault: vault });
     await sendBg({ type: 'RECORD_STATS', maskedSecrets: red.appliedCount });
     settings.stats.maskedSecrets = (settings.stats.maskedSecrets || 0) + red.appliedCount;
     renderVaultStatus();
@@ -323,7 +383,7 @@
   btnWbRestoreEl.addEventListener('click', async function () {
     const raw = wbInputEl.value;
     if (!raw.trim()) {
-      showToast('请先在输入框粘贴包含 {{...}} 占位符的文本', true);
+      showToast('请先输入包含 {{...}} 占位符的文本', true);
       return;
     }
     const res = Core.restore(raw, vault);
@@ -349,6 +409,62 @@
     vault = (resp && resp.vault) || Core.createVault();
     renderVaultStatus();
     showToast('🗑️ 已清空本次会话的内存保险箱');
+  });
+
+  btnClearIgnoredEl.addEventListener('click', async function () {
+    settings.ignoredValues = [];
+    await saveSettings();
+    renderCustomPanel();
+    showToast('已重置所有已忽略的单条文本');
+  });
+
+  // Export & Import JSON configuration
+  btnExportConfigEl.addEventListener('click', function () {
+    const exportPayload = {
+      app: 'MaskPaste',
+      version: Core.VERSION,
+      exportedAt: new Date().toISOString(),
+      maskMode: settings.maskMode,
+      categories: settings.categories,
+      customRules: settings.customRules,
+      whitelistedDomains: settings.whitelistedDomains
+    };
+    downloadFile(
+      'maskpaste-rules.json',
+      JSON.stringify(exportPayload, null, 2),
+      'application/json;charset=utf-8'
+    );
+    showToast('📤 已导出规则配置 JSON');
+  });
+
+  importConfigInputEl.addEventListener('change', function () {
+    const file = importConfigInputEl.files && importConfigInputEl.files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = async function () {
+      try {
+        const parsed = JSON.parse(String(reader.result || '{}'));
+        if (Array.isArray(parsed.customRules)) {
+          settings.customRules = parsed.customRules.filter(function (r) {
+            return r && typeof r.name === 'string' && typeof r.pattern === 'string';
+          });
+        }
+        if (Array.isArray(parsed.whitelistedDomains)) {
+          settings.whitelistedDomains = parsed.whitelistedDomains.map(String);
+        }
+        if (parsed.categories && typeof parsed.categories === 'object') {
+          settings.categories = Object.assign({}, settings.categories, parsed.categories);
+        }
+        await saveSettings();
+        renderGuardPanel();
+        renderCustomPanel();
+        showToast('✅ 已成功导入配置规则！');
+      } catch (_err) {
+        showToast('JSON 格式解析失败，请检查文件', true);
+      }
+    };
+    reader.readAsText(file);
+    importConfigInputEl.value = '';
   });
 
   customFormEl.addEventListener('submit', async function (ev) {
@@ -387,7 +503,6 @@
     showToast('✅ 已添加自定义规则：' + name);
   });
 
-  // Boot
   (async function init() {
     try {
       const tabs = await chrome.tabs.query({ active: true, currentWindow: true });

@@ -1,6 +1,6 @@
 {
   "name": "mask-paste",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Local-first reversible secret & PII paste guard browser extension for AI chats and web apps (Manifest V3, zero dependencies).",
   "private": false,
   "license": "MIT",

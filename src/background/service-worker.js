@@ -1,5 +1,5 @@
 /**
- * MaskPaste Background Service Worker (Manifest V3)
+ * MaskPaste Background Service Worker v1.1.0 (Manifest V3)
  * Manages the volatile in-memory Session Vault (chrome.storage.session)
  * so sensitive mappings never touch disk and remain isolated from page scripts.
  */
@@ -7,6 +7,7 @@
 
 const DEFAULT_SETTINGS = {
   enabled: true,
+  maskMode: 'placeholder',
   autoRestoreOnCopy: false,
   categories: {
     api_keys: true,
@@ -15,6 +16,7 @@ const DEFAULT_SETTINGS = {
     pii: true
   },
   whitelistedDomains: [],
+  ignoredValues: [],
   customRules: [],
   stats: {
     interceptedPastes: 0,
@@ -79,12 +81,14 @@ async function getSettings() {
   const stored = data.settings || {};
   return {
     enabled: stored.enabled !== undefined ? stored.enabled : DEFAULT_SETTINGS.enabled,
+    maskMode: stored.maskMode || DEFAULT_SETTINGS.maskMode,
     autoRestoreOnCopy:
       stored.autoRestoreOnCopy !== undefined
         ? stored.autoRestoreOnCopy
         : DEFAULT_SETTINGS.autoRestoreOnCopy,
     categories: Object.assign({}, DEFAULT_SETTINGS.categories, stored.categories || {}),
     whitelistedDomains: Array.isArray(stored.whitelistedDomains) ? stored.whitelistedDomains : [],
+    ignoredValues: Array.isArray(stored.ignoredValues) ? stored.ignoredValues : [],
     customRules: Array.isArray(stored.customRules) ? stored.customRules : [],
     stats: Object.assign({}, DEFAULT_SETTINGS.stats, stored.stats || {})
   };
@@ -94,8 +98,10 @@ chrome.runtime.onInstalled.addListener(async function () {
   const existing = await chrome.storage.local.get('settings');
   if (!existing.settings) {
     await chrome.storage.local.set({ settings: DEFAULT_SETTINGS });
+  } else {
+    const merged = await getSettings();
+    await chrome.storage.local.set({ settings: merged });
   }
-  // Keep session storage strictly accessible to trusted extension contexts only
   if (chrome.storage && chrome.storage.session && chrome.storage.session.setAccessLevel) {
     await chrome.storage.session.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
   }
@@ -170,6 +176,20 @@ chrome.runtime.onMessage.addListener(function (message, _sender, sendResponse) {
         break;
       }
 
+      case 'IGNORE_VALUE': {
+        const val = String(message.value || '');
+        const settings = await getSettings();
+        if (val && settings.ignoredValues.indexOf(val) === -1) {
+          settings.ignoredValues.push(val);
+          if (settings.ignoredValues.length > 200) {
+            settings.ignoredValues.shift();
+          }
+          await chrome.storage.local.set({ settings: settings });
+        }
+        sendResponse({ ok: true, settings: settings });
+        break;
+      }
+
       default:
         sendResponse({ ok: false, error: 'Unknown message type: ' + message.type });
     }
@@ -177,5 +197,5 @@ chrome.runtime.onMessage.addListener(function (message, _sender, sendResponse) {
     sendResponse({ ok: false, error: String(err && err.message ? err.message : err) });
   });
 
-  return true; // Keep message channel open for async response
+  return true;
 });

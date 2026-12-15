@@ -1,5 +1,5 @@
 /**
- * MaskPaste Core — Local-first Sensitive Text Scanner & Reversible Redactor
+ * MaskPaste Core v1.1.0 — Local-first Sensitive Text Scanner & Reversible Redactor
  * Zero dependencies. Compatible with Browser Content Scripts, Extension Pages, Web Demo, and Node/CommonJS.
  */
 (function (root, factory) {
@@ -11,8 +11,31 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   'use strict';
 
+  const VERSION = '1.1.0';
   const TOKEN_REGEX = /\{\{[A-Z0-9_]+_\d+\}\}/g;
   const EXACT_TOKEN_REGEX = /^\{\{[A-Z0-9_]+_\d+\}\}$/;
+  const EXACT_REDACTED_REGEX = /^\[REDACTED:[A-Z0-9_]+\]$/;
+
+  const MASK_MODES = {
+    placeholder: {
+      id: 'placeholder',
+      name: '可逆占位符',
+      example: '{{OPENAI_KEY_1}}',
+      reversible: true
+    },
+    partial: {
+      id: 'partial',
+      name: '首尾保留打码',
+      example: 'sk-pro••••3456',
+      reversible: false
+    },
+    redacted: {
+      id: 'redacted',
+      name: '严格合规抹除',
+      example: '[REDACTED:OPENAI_KEY]',
+      reversible: false
+    }
+  };
 
   // Common dummy/documentation values that should not trigger false alarms
   const DUMMY_VALUE_PATTERNS = [
@@ -37,6 +60,10 @@
     /^<[^>]+>$/ // Angle-bracket doc placeholder like <YOUR_API_KEY>
   ];
 
+  // Key names that contain words like TOKEN or PASSWORD or SECRET as metadata settings rather than actual credentials
+  const NON_SECRET_KEY_NAME_RE =
+    /(?:^MAX_TOKENS$|^MIN_TOKENS$|^TOTAL_TOKENS$|^PROMPT_TOKENS$|^COMPLETION_TOKENS$|_TOKENS$|_COUNT$|_LIMIT$|_MAX$|_MIN$|_TTL$|_EXPIRY$|_EXPIRES$|_EXPIRATION$|_TIMEOUT$|_LEN$|_LENGTH$|_ALGO$|_ALGORITHM$|_HEADER$|_NAME$|_PATH$|_FILE$|_DIR$|_URL$|_URI$|_ENDPOINT$|_ENABLED$|_DISABLED$|_MODE$|_TYPE$|_POLICY$|_VERSION$|_FORMAT$)/i;
+
   const IGNORED_IPS = new Set([
     '0.0.0.0',
     '127.0.0.1',
@@ -46,6 +73,8 @@
     '8.8.8.8',
     '8.8.4.4'
   ]);
+
+  const IGNORED_IPV6 = new Set(['::', '::1', '0:0:0:0:0:0:0:1', '0:0:0:0:0:0:0:0']);
 
   const IGNORED_EMAIL_DOMAINS = new Set([
     'example.com',
@@ -66,32 +95,95 @@
   const CATEGORY_META = {
     api_keys: {
       id: 'api_keys',
-      name: 'API 密钥与云凭证',
-      nameEn: 'API Keys & Cloud Tokens',
-      desc: 'OpenAI, Anthropic, GitHub, AWS, Google, Stripe, Slack, HuggingFace 等'
+      name: 'API 密钥、云凭证与 Webhook',
+      nameEn: 'API Keys, Cloud & Webhooks',
+      desc: 'OpenAI, Claude, GitHub, AWS, 阿里云, 腾讯云, NPM, PyPI, 飞书/钉钉/企微/Slack Webhook 等'
     },
     credentials: {
       id: 'credentials',
-      name: '私钥、密码与环境变量',
-      nameEn: 'Private Keys, DB URLs & Env Secrets',
-      desc: 'PEM 私钥, JWT, Bearer Token, 数据库连接密码, .env / JSON 敏感键值'
+      name: '私钥、数据库密码与配置密钥',
+      nameEn: 'Private Keys, DB URLs & Config Secrets',
+      desc: 'PEM 私钥, JWT, Bearer, 数据库连接密码, .env / JSON 敏感键值（智能排除 MAX_TOKENS 等参数）'
     },
     network: {
       id: 'network',
-      name: 'IPv4 地址',
-      nameEn: 'IPv4 Addresses',
-      desc: '服务器公网与内网 IP（自动忽略 127.0.0.1 / 0.0.0.0 与版本号）'
+      name: 'IPv4 / IPv6 网络地址',
+      nameEn: 'IPv4 & IPv6 Addresses',
+      desc: '服务器公网与内网 IPv4 / IPv6（自动忽略 127.0.0.1 / ::1 与语义化版本号）'
     },
     pii: {
       id: 'pii',
-      name: '邮箱与手机号',
-      nameEn: 'Emails & Phone Numbers',
-      desc: '真实电子邮箱与 11 位手机号（自动忽略 example.com 等示例地址）'
+      name: '隐私信息（邮箱/手机/身份证/银行卡）',
+      nameEn: 'PII (Email, Phone, ID Card, Bank Card)',
+      desc: '邮箱、手机号、18 位身份证（MOD 11-2 校验）与银行卡号（Luhn 校验，防订单号误报）'
     }
   };
 
   /**
-   * Built-in detection rules.
+   * Luhn Mod-10 mathematical checksum validation for bank/credit cards (13-19 digits).
+   */
+  function isValidLuhn(raw) {
+    const digits = String(raw || '').replace(/[\s-]/g, '');
+    if (!/^\d{13,19}$/.test(digits)) return false;
+    // Reject uniform digit strings like 0000000000000000
+    if (/^(\d)\1+$/.test(digits)) return false;
+    // Common issuer prefixes: 4 (Visa), 51-55/22-27 (Mastercard), 34/37 (Amex), 62 (UnionPay), 6011/65 (Discover), 35 (JCB)
+    if (!/^(?:4|5[1-5]|2[2-7]|3[47]|35|62|6011|65)/.test(digits)) return false;
+
+    let sum = 0;
+    let shouldDouble = false;
+    for (let i = digits.length - 1; i >= 0; i--) {
+      let d = digits.charCodeAt(i) - 48;
+      if (shouldDouble) {
+        d *= 2;
+        if (d > 9) d -= 9;
+      }
+      sum += d;
+      shouldDouble = !shouldDouble;
+    }
+    return sum % 10 === 0;
+  }
+
+  /**
+   * Chinese 18-digit Resident ID Card validator (calendar birth date + ISO 7064 MOD 11-2 check digit).
+   */
+  function isValidCnIdCard(raw) {
+    const s = String(raw || '').toUpperCase();
+    if (!/^[1-8]\d{5}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dX]$/.test(s)) {
+      return false;
+    }
+    const year = parseInt(s.slice(6, 10), 10);
+    const month = parseInt(s.slice(10, 12), 10);
+    const day = parseInt(s.slice(12, 14), 10);
+    const dt = new Date(year, month - 1, day);
+    if (dt.getFullYear() !== year || dt.getMonth() !== month - 1 || dt.getDate() !== day) {
+      return false;
+    }
+    const weights = [7, 9, 10, 5, 8, 4, 2, 1, 6, 3, 7, 9, 10, 5, 8, 4, 2];
+    const checkMap = ['1', '0', 'X', '9', '8', '7', '6', '5', '4', '3', '2'];
+    let sum = 0;
+    for (let i = 0; i < 17; i++) {
+      sum += (s.charCodeAt(i) - 48) * weights[i];
+    }
+    return checkMap[sum % 11] === s[17];
+  }
+
+  function isValidGenericKeySecret(keyName, secretVal) {
+    const cleanKey = String(keyName || '')
+      .replace(/^['"]|['"]$/g, '')
+      .replace(/[.-]/g, '_');
+    if (NON_SECRET_KEY_NAME_RE.test(cleanKey)) {
+      return false;
+    }
+    // Pure integers (like 128000, 3600, 8080) on generic config keys are almost always numeric parameters, not secrets
+    if (/^\d+$/.test(secretVal) && !/(?:PASSWORD|PASSWD|PIN)/i.test(cleanKey)) {
+      return false;
+    }
+    return true;
+  }
+
+  /**
+   * Built-in detection rules (30+ high-precision patterns).
    * If `valueGroup` is specified, only that capture group's span is masked, preserving surrounding syntax!
    */
   const BUILTIN_RULES = [
@@ -108,8 +200,16 @@
       label: 'Anthropic Key',
       tokenPrefix: 'ANTHROPIC_KEY',
       category: 'api_keys',
-      priority: 95,
+      priority: 96,
       pattern: /\bsk-ant-(?:api\d{2}-)?[A-Za-z0-9_-]{20,}\b/g
+    },
+    {
+      id: 'stripe_key',
+      label: 'Stripe Key',
+      tokenPrefix: 'STRIPE_KEY',
+      category: 'api_keys',
+      priority: 95,
+      pattern: /\b(?:sk|rk)_(?:live|test)_[0-9A-Za-z]{20,}\b/g
     },
     {
       id: 'openai_key',
@@ -120,11 +220,35 @@
       pattern: /\bsk-(?!ant-)(?:proj-|svcacct-|live_|test_)?[A-Za-z0-9_-]{20,}\b/g
     },
     {
+      id: 'groq_key',
+      label: 'Groq API Key',
+      tokenPrefix: 'GROQ_KEY',
+      category: 'api_keys',
+      priority: 94,
+      pattern: /\bgsk_[A-Za-z0-9]{36,}\b/g
+    },
+    {
+      id: 'perplexity_key',
+      label: 'Perplexity Key',
+      tokenPrefix: 'PPLX_KEY',
+      category: 'api_keys',
+      priority: 94,
+      pattern: /\bpplx-[A-Za-z0-9]{32,}\b/g
+    },
+    {
+      id: 'replicate_token',
+      label: 'Replicate Token',
+      tokenPrefix: 'REPLICATE_TOKEN',
+      category: 'api_keys',
+      priority: 93,
+      pattern: /\br8_[A-Za-z0-9]{30,}\b/g
+    },
+    {
       id: 'github_token',
       label: 'GitHub Token',
       tokenPrefix: 'GITHUB_TOKEN',
       category: 'api_keys',
-      priority: 94,
+      priority: 95,
       pattern: /\b(?:gh[pousr]_[A-Za-z0-9]{24,}|github_pat_[A-Za-z0-9_]{24,})\b/g
     },
     {
@@ -134,6 +258,22 @@
       category: 'api_keys',
       priority: 94,
       pattern: /\bglpat-[A-Za-z0-9_-]{20,}\b/g
+    },
+    {
+      id: 'npm_token',
+      label: 'NPM Access Token',
+      tokenPrefix: 'NPM_TOKEN',
+      category: 'api_keys',
+      priority: 94,
+      pattern: /\bnpm_[A-Za-z0-9]{32,}\b/g
+    },
+    {
+      id: 'pypi_token',
+      label: 'PyPI API Token',
+      tokenPrefix: 'PYPI_TOKEN',
+      category: 'api_keys',
+      priority: 94,
+      pattern: /\bpypi-[A-Za-z0-9_-]{40,}\b/g
     },
     {
       id: 'huggingface_token',
@@ -152,6 +292,22 @@
       pattern: /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g
     },
     {
+      id: 'aliyun_access_key',
+      label: '阿里云 AccessKey',
+      tokenPrefix: 'ALIYUN_AK',
+      category: 'api_keys',
+      priority: 93,
+      pattern: /\bLTAI[A-Za-z0-9]{12,24}\b/g
+    },
+    {
+      id: 'tencent_secret_id',
+      label: '腾讯云 SecretId',
+      tokenPrefix: 'TENCENT_AK',
+      category: 'api_keys',
+      priority: 93,
+      pattern: /\bAKID[A-Za-z0-9]{16,32}\b/g
+    },
+    {
       id: 'google_api_key',
       label: 'Google API Key',
       tokenPrefix: 'GOOGLE_KEY',
@@ -160,20 +316,56 @@
       pattern: /\bAIza[0-9A-Za-z_-]{35}\b/g
     },
     {
-      id: 'stripe_key',
-      label: 'Stripe Key',
-      tokenPrefix: 'STRIPE_KEY',
-      category: 'api_keys',
-      priority: 94,
-      pattern: /\b(?:sk|rk)_(?:live|test)_[0-9A-Za-z]{20,}\b/g
-    },
-    {
       id: 'slack_token',
       label: 'Slack Token',
       tokenPrefix: 'SLACK_TOKEN',
       category: 'api_keys',
       priority: 93,
       pattern: /\bxox[baprs]-[0-9A-Za-z-]{18,}\b/g
+    },
+    {
+      id: 'telegram_bot_token',
+      label: 'Telegram Bot Token',
+      tokenPrefix: 'TG_BOT_TOKEN',
+      category: 'api_keys',
+      priority: 92,
+      pattern: /\b\d{8,11}:AA[A-Za-z0-9_-]{32,36}\b/g
+    },
+    {
+      id: 'feishu_webhook',
+      label: '飞书/Lark Webhook 密钥',
+      tokenPrefix: 'FEISHU_HOOK',
+      category: 'api_keys',
+      priority: 92,
+      valueGroup: 1,
+      pattern: /https?:\/\/open\.(?:feishu\.cn|larksuite\.com)\/open-apis\/bot\/v2\/hook\/([A-Za-z0-9-]{20,})/gi
+    },
+    {
+      id: 'dingtalk_webhook',
+      label: '钉钉机器人 Webhook 密钥',
+      tokenPrefix: 'DINGTALK_HOOK',
+      category: 'api_keys',
+      priority: 92,
+      valueGroup: 1,
+      pattern: /https?:\/\/oapi\.dingtalk\.com\/robot\/send\?access_token=([A-Za-z0-9_-]{24,})/gi
+    },
+    {
+      id: 'wecom_webhook',
+      label: '企微机器人 Webhook 密钥',
+      tokenPrefix: 'WECOM_HOOK',
+      category: 'api_keys',
+      priority: 92,
+      valueGroup: 1,
+      pattern: /https?:\/\/qyapi\.weixin\.qq\.com\/cgi-bin\/webhook\/send\?key=([A-Za-z0-9-]{20,})/gi
+    },
+    {
+      id: 'discord_webhook',
+      label: 'Discord Webhook 密钥',
+      tokenPrefix: 'DISCORD_HOOK',
+      category: 'api_keys',
+      priority: 92,
+      valueGroup: 1,
+      pattern: /https?:\/\/(?:ptb\.|canary\.)?discord(?:app)?\.com\/api\/webhooks\/\d+\/([A-Za-z0-9_-]{24,})/gi
     },
     {
       id: 'jwt_token',
@@ -226,7 +418,10 @@
       category: 'credentials',
       priority: 80,
       valueGroup: 3,
-      pattern: /(?:^|[\r\n]|export\s+)([A-Z][A-Z0-9_]*(?:SECRET|PASSWORD|PASSWD|TOKEN|API_KEY|APIKEY|ACCESS_KEY|PRIVATE_KEY|CLIENT_SECRET|AUTH_KEY|MASTER_KEY|SIGNING_KEY)[A-Z0-9_]*)\s*=\s*(['"]?)([^\s'"#\r\n]{6,})\2/g
+      pattern: /(?:^|[\r\n]|export\s+)([A-Z][A-Z0-9_]*(?:SECRET|PASSWORD|PASSWD|TOKEN|API_KEY|APIKEY|ACCESS_KEY|PRIVATE_KEY|CLIENT_SECRET|AUTH_KEY|MASTER_KEY|SIGNING_KEY)[A-Z0-9_]*)\s*=\s*(['"]?)([^\s'"#\r\n]{6,})\2/g,
+      validate: function (value, _fullMatch, groups) {
+        return isValidGenericKeySecret(groups[0], value);
+      }
     },
     {
       id: 'json_yaml_secret',
@@ -234,8 +429,36 @@
       tokenPrefix: 'CONFIG_SECRET',
       category: 'credentials',
       priority: 78,
-      valueGroup: 2,
-      pattern: /(["']?[A-Za-z0-9_.-]*(?:client_?secret|api_?secret|api_?key|access_?token|refresh_?token|private_?key|auth_?token|db_?password|redis_?password|secret_?key|password|passwd)[A-Za-z0-9_.-]*["']?\s*:\s*["'])([^"'\r\n]{6,})(["'])/gi
+      valueGroup: 3,
+      pattern: /(["']?([A-Za-z0-9_.-]*(?:client_?secret|api_?secret|api_?key|access_?token|refresh_?token|private_?key|auth_?token|db_?password|redis_?password|secret_?key|password|passwd)[A-Za-z0-9_.-]*)["']?\s*:\s*["'])([^"'\r\n]{6,})(["'])/gi,
+      validate: function (value, _fullMatch, groups) {
+        return isValidGenericKeySecret(groups[1], value);
+      }
+    },
+    {
+      id: 'cn_id_card',
+      label: '身份证号',
+      tokenPrefix: 'ID_CARD',
+      category: 'pii',
+      priority: 72,
+      pattern: /\b[1-8]\d{5}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx]\b/g,
+      validate: function (value) {
+        return isValidCnIdCard(value);
+      }
+    },
+    {
+      id: 'credit_card',
+      label: '银行卡/信用卡号',
+      tokenPrefix: 'BANK_CARD',
+      category: 'pii',
+      priority: 70,
+      pattern: /\b(?:\d[ -]*?){13,19}\b/g,
+      validate: function (value, _full, _groups, text, start, end) {
+        const prev = start > 0 ? text[start - 1] : '';
+        const next = end < text.length ? text[end] : '';
+        if (prev === '.' || next === '.' || prev === '/' || next === '/') return false;
+        return isValidLuhn(value);
+      }
     },
     {
       id: 'email_address',
@@ -244,17 +467,15 @@
       category: 'pii',
       priority: 65,
       pattern: /\b[A-Za-z0-9._%+-]+@([A-Za-z0-9.-]+\.[A-Za-z]{2,12})\b/g,
-      validate: function (value, fullMatch, groups, text, start) {
+      validate: function (value, _fullMatch, groups, text, start) {
         const domain = (groups[0] || '').toLowerCase();
         if (IGNORED_EMAIL_DOMAINS.has(domain)) return false;
         if (domain.endsWith('.example.com') || domain.endsWith('.local') || domain.endsWith('.invalid')) {
           return false;
         }
-        // Skip package versions like @types/node@1.2.3 (handled by TLD letters) or git ssh git@github.com
         if (value.toLowerCase() === 'git@github.com' || value.toLowerCase() === 'git@gitlab.com') {
           return false;
         }
-        // Skip if preceded immediately by `://` (URL username without password)
         if (start >= 3 && text.slice(start - 3, start) === '://') {
           return false;
         }
@@ -268,9 +489,8 @@
       category: 'network',
       priority: 60,
       pattern: /\b(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}\b/g,
-      validate: function (value, fullMatch, groups, text, start, end) {
+      validate: function (value, _fullMatch, _groups, text, start, end) {
         if (IGNORED_IPS.has(value)) return false;
-        // Ignore version strings like v1.2.3.4 or version 1.2.3.4 or 1.2.3.4.5
         const prevChar = start > 0 ? text[start - 1] : '';
         const nextChar = end < text.length ? text[end] : '';
         if (prevChar === 'v' || prevChar === 'V' || prevChar === '.' || nextChar === '.') {
@@ -284,15 +504,26 @@
       }
     },
     {
+      id: 'ipv6_address',
+      label: 'IPv6 地址',
+      tokenPrefix: 'IPV6',
+      category: 'network',
+      priority: 58,
+      pattern: /\b(?:[0-9a-fA-F]{1,4}:){3,7}[0-9a-fA-F]{1,4}\b/g,
+      validate: function (value) {
+        const lower = value.toLowerCase();
+        if (IGNORED_IPV6.has(lower)) return false;
+        return true;
+      }
+    },
+    {
       id: 'cn_phone',
       label: '手机号码',
       tokenPrefix: 'PHONE',
       category: 'pii',
       priority: 55,
       pattern: /\b1[3-9]\d{9}\b/g,
-      validate: function (value, fullMatch, groups, text, start, end) {
-        // Avoid matching inside timestamps (13-digit ms timestamps often start with 17...; \b handles digits,
-        // also skip if adjacent to hyphens/dots in UUIDs or build IDs)
+      validate: function (_value, _fullMatch, _groups, text, start, end) {
         const prev = start > 0 ? text[start - 1] : '';
         const next = end < text.length ? text[end] : '';
         if (prev === '-' || next === '-' || prev === '/' || next === '/') {
@@ -307,28 +538,26 @@
     if (!val || typeof val !== 'string') return true;
     const trimmed = val.trim();
     if (!trimmed) return true;
-    if (EXACT_TOKEN_REGEX.test(trimmed)) return true;
+    if (EXACT_TOKEN_REGEX.test(trimmed) || EXACT_REDACTED_REGEX.test(trimmed)) return true;
     for (let i = 0; i < DUMMY_VALUE_PATTERNS.length; i++) {
       if (DUMMY_VALUE_PATTERNS[i].test(trimmed)) return true;
     }
     return false;
   }
 
-  /**
-   * Computes exact [start, end] index of a capture group within a RegExp exec match.
-   */
   function locateGroupSpan(match, groupIndex) {
     const fullStr = match[0];
     const targetVal = match[groupIndex];
     if (typeof targetVal !== 'string') {
       return { start: match.index, end: match.index + fullStr.length, value: fullStr };
     }
-    // Search forward inside fullStr; for key-value rules the value appears after ':' or '=' or whitespace
     let searchFrom = 0;
     for (let g = 1; g < groupIndex; g++) {
-      if (typeof match[g] === 'string') {
+      if (typeof match[g] === 'string' && fullStr.indexOf(match[g], searchFrom) === searchFrom) {
+        searchFrom += match[g].length;
+      } else if (typeof match[g] === 'string') {
         const idx = fullStr.indexOf(match[g], searchFrom);
-        if (idx !== -1) {
+        if (idx !== -1 && idx + match[g].length <= fullStr.lastIndexOf(targetVal)) {
           searchFrom = idx + match[g].length;
         }
       }
@@ -342,9 +571,6 @@
     };
   }
 
-  /**
-   * Builds effective rules list from user settings (category toggles + custom regex rules).
-   */
   function compileRules(options) {
     const opts = options || {};
     const categories = Object.assign({}, DEFAULT_CATEGORIES, opts.categories || {});
@@ -364,10 +590,11 @@
       try {
         const flags = cr.caseInsensitive ? 'gi' : 'g';
         const regex = new RegExp(cr.pattern, flags);
-        const rawPrefix = (cr.tokenPrefix || cr.name || 'CUSTOM')
-          .toUpperCase()
-          .replace(/[^A-Z0-9_]/g, '_')
-          .replace(/^_+|_+$/g, '') || 'CUSTOM';
+        const rawPrefix =
+          (cr.tokenPrefix || cr.name || 'CUSTOM')
+            .toUpperCase()
+            .replace(/[^A-Z0-9_]/g, '_')
+            .replace(/^_+|_+$/g, '') || 'CUSTOM';
         activeRules.push({
           id: 'custom_' + (cr.id || j),
           label: cr.name || '自定义规则',
@@ -384,18 +611,16 @@
     return activeRules;
   }
 
-  /**
-   * Scans input text and returns non-overlapping sensitive matches sorted by start offset.
-   */
   function scan(text, options) {
     if (!text || typeof text !== 'string' || text.length === 0) {
       return [];
     }
-    // Cap ultra-huge pastes (> 500 KB) to prevent UI freeze while still scanning normal logs/configs
-    const maxLen = (options && options.maxScanLength) || 500000;
+    const opts = options || {};
+    const maxLen = opts.maxScanLength || 500000;
     const targetText = text.length > maxLen ? text.slice(0, maxLen) : text;
+    const ignoredSet = Array.isArray(opts.ignoredValues) ? new Set(opts.ignoredValues) : null;
 
-    const rules = compileRules(options);
+    const rules = compileRules(opts);
     const candidates = [];
 
     for (let r = 0; r < rules.length; r++) {
@@ -416,6 +641,9 @@
           : { start: match.index, end: match.index + match[0].length, value: match[0] };
 
         if (!span.value || isDummyValue(span.value)) {
+          continue;
+        }
+        if (ignoredSet && ignoredSet.has(span.value)) {
           continue;
         }
 
@@ -440,14 +668,12 @@
 
     if (candidates.length === 0) return [];
 
-    // Sort by priority DESC, then start ASC, then length DESC
     candidates.sort(function (a, b) {
       if (b.priority !== a.priority) return b.priority - a.priority;
       if (a.start !== b.start) return a.start - b.start;
-      return (b.end - b.start) - (a.end - a.start);
+      return b.end - b.start - (a.end - a.start);
     });
 
-    // Greedily pick non-overlapping spans
     const accepted = [];
     for (let i = 0; i < candidates.length; i++) {
       const cand = candidates[i];
@@ -464,7 +690,6 @@
       }
     }
 
-    // Sort accepted matches in document order
     accepted.sort(function (a, b) {
       return a.start - b.start;
     });
@@ -476,9 +701,6 @@
     return accepted;
   }
 
-  /**
-   * Creates or normalizes an in-memory reversible vault state object.
-   */
   function createVault(initial) {
     const src = initial || {};
     return {
@@ -489,34 +711,51 @@
     };
   }
 
+  function maskPreviewValue(val) {
+    if (!val) return '';
+    const clean = val.replace(/\s+/g, ' ').trim();
+    if (clean.length <= 8) {
+      return clean.slice(0, 2) + '••••' + clean.slice(-1);
+    }
+    if (clean.length <= 16) {
+      return clean.slice(0, 3) + '••••' + clean.slice(-3);
+    }
+    return clean.slice(0, 6) + '••••' + clean.slice(-4);
+  }
+
+  function formatReplacement(token, rawValue, tokenPrefix, maskMode) {
+    if (maskMode === 'partial') {
+      return maskPreviewValue(rawValue);
+    }
+    if (maskMode === 'redacted') {
+      return '[REDACTED:' + tokenPrefix + ']';
+    }
+    return token;
+  }
+
   /**
-   * Assigns deterministic `{{PREFIX_N}}` placeholders to matches without mutating input vault unless requested,
-   * and produces masked text + updated vault snapshot.
-   *
-   * @param {string} text Original text
-   * @param {object} options Scan options + optional `selectedIndices` Set/Array + optional `vault`
+   * Redacts sensitive matches in `text`, supporting `maskMode`: 'placeholder' | 'partial' | 'redacted',
+   * and returns structured `diffSegments` for inline before/after comparison UIs.
    */
   function redact(text, options) {
     const opts = options || {};
+    const maskMode = MASK_MODES[opts.maskMode] ? opts.maskMode : 'placeholder';
     const vault = createVault(opts.vault);
     const matches = Array.isArray(opts.matches) ? opts.matches : scan(text, opts);
 
     if (matches.length === 0) {
       return {
         hasSecrets: false,
+        maskMode: maskMode,
         maskedText: text,
         matches: [],
+        diffSegments: [{ type: 'text', value: text }],
         appliedCount: 0,
         vault: vault
       };
     }
 
-    const selectedSet = opts.selectedIndices
-      ? new Set(opts.selectedIndices)
-      : null;
-
-    // Preview counters ensure each distinct value in this paste keeps a stable badge
-    // even when individual checkboxes are toggled in the UI.
+    const selectedSet = opts.selectedIndices ? new Set(opts.selectedIndices) : null;
     const previewValueToToken = Object.assign({}, vault.valueToToken);
     const previewCounters = Object.assign({}, vault.counters);
 
@@ -524,6 +763,7 @@
     let out = '';
     let appliedCount = 0;
     const enrichedMatches = [];
+    const diffSegments = [];
 
     for (let i = 0; i < matches.length; i++) {
       const m = matches[i];
@@ -540,7 +780,7 @@
         previewValueToToken[m.value] = token;
       }
 
-      if (isSelected && !vault.valueToToken[m.value]) {
+      if (maskMode === 'placeholder' && isSelected && !vault.valueToToken[m.value]) {
         vault.valueToToken[m.value] = token;
         vault.tokenToValue[token] = m.value;
         const numMatch = token.match(/_(\d+)\}\}$/);
@@ -552,45 +792,66 @@
         }
       }
 
+      const replacement = formatReplacement(token, m.value, m.tokenPrefix, maskMode);
+      const previewVal = maskPreviewValue(m.value);
+
       const enriched = Object.assign({}, m, {
         token: token,
+        replacement: replacement,
         selected: isSelected,
-        previewValue: maskPreviewValue(m.value)
+        previewValue: previewVal
       });
       enrichedMatches.push(enriched);
 
-      out += text.slice(cursor, m.start);
+      if (m.start > cursor) {
+        const plainChunk = text.slice(cursor, m.start);
+        out += plainChunk;
+        diffSegments.push({ type: 'text', value: plainChunk });
+      }
+
       if (isSelected) {
-        out += token;
+        out += replacement;
         appliedCount++;
       } else {
         out += m.value;
       }
+
+      diffSegments.push({
+        type: 'secret',
+        index: i,
+        label: m.label,
+        raw: m.value,
+        previewRaw: previewVal,
+        replacement: replacement,
+        selected: isSelected
+      });
+
       cursor = m.end;
     }
 
-    out += text.slice(cursor);
+    if (cursor < text.length) {
+      const tail = text.slice(cursor);
+      out += tail;
+      diffSegments.push({ type: 'text', value: tail });
+    }
 
     return {
       hasSecrets: matches.length > 0,
+      maskMode: maskMode,
       maskedText: out,
       matches: enrichedMatches,
+      diffSegments: diffSegments,
       appliedCount: appliedCount,
       vault: vault
     };
   }
 
-  /**
-   * Restores `{{PREFIX_N}}` placeholders in text using a vault's `tokenToValue` map.
-   */
   function restore(text, vaultOrMap) {
     if (!text || typeof text !== 'string') {
       return { restoredText: text || '', restoredCount: 0, tokensRestored: [] };
     }
     const map =
-      vaultOrMap && vaultOrMap.tokenToValue
-        ? vaultOrMap.tokenToValue
-        : vaultOrMap || {};
+      vaultOrMap && vaultOrMap.tokenToValue ? vaultOrMap.tokenToValue : vaultOrMap || {};
 
     let restoredCount = 0;
     const tokensRestored = [];
@@ -613,15 +874,10 @@
     };
   }
 
-  /**
-   * Finds which placeholders in `text` exist in the current vault.
-   */
   function findRestorableTokens(text, vaultOrMap) {
     if (!text || typeof text !== 'string') return [];
     const map =
-      vaultOrMap && vaultOrMap.tokenToValue
-        ? vaultOrMap.tokenToValue
-        : vaultOrMap || {};
+      vaultOrMap && vaultOrMap.tokenToValue ? vaultOrMap.tokenToValue : vaultOrMap || {};
 
     const found = [];
     const matches = text.match(TOKEN_REGEX);
@@ -636,25 +892,14 @@
     return found;
   }
 
-  /**
-   * Partially masks a secret value for safe visual display in UI previews (e.g. `sk-p...3456`).
-   */
-  function maskPreviewValue(val) {
-    if (!val) return '';
-    const clean = val.replace(/\s+/g, ' ').trim();
-    if (clean.length <= 8) {
-      return clean.slice(0, 2) + '••••' + clean.slice(-1);
-    }
-    if (clean.length <= 16) {
-      return clean.slice(0, 3) + '••••' + clean.slice(-3);
-    }
-    return clean.slice(0, 6) + '••••' + clean.slice(-4);
-  }
-
   return {
+    VERSION: VERSION,
+    MASK_MODES: MASK_MODES,
     DEFAULT_CATEGORIES: DEFAULT_CATEGORIES,
     CATEGORY_META: CATEGORY_META,
     BUILTIN_RULES: BUILTIN_RULES,
+    isValidLuhn: isValidLuhn,
+    isValidCnIdCard: isValidCnIdCard,
     compileRules: compileRules,
     scan: scan,
     createVault: createVault,
